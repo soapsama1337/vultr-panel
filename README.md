@@ -50,6 +50,14 @@ cd vultr-panel
 node server.js
 ```
 
+也可以从 [Releases](https://github.com/soapsama1337/vultr-panel/releases) 下载 `vultr-panel-1.0.0.tar.gz`：
+
+```bash
+tar -xzf vultr-panel-1.0.0.tar.gz
+cd vultr-panel-1.0.0
+node server.js
+```
+
 浏览器打开 `http://127.0.0.1:8787`。
 
 首次启动会在终端打印随机管理员密码：
@@ -62,7 +70,7 @@ node server.js
 
 ## 部署
 
-项目零依赖，不需要构建，没有 Releases 包。clone 下来用 Node 直接跑。
+项目零依赖，不需要构建。Releases 里有打包好的源码（`tar.gz` / `zip`），下载解压就能跑；也可以直接 clone。
 
 ### 一键安装（Linux + systemd）
 
