@@ -70,7 +70,15 @@ node server.js
 curl -fsSL https://raw.githubusercontent.com/soapsama1337/vultr-panel/main/install.sh | sudo bash
 ```
 
-脚本克隆到 `/opt/vultr-panel`，检查 Node >= 22，写 systemd 单元并启动。装完用 `systemctl status vultr-panel` 看状态，`journalctl -u vultr-panel -f` 看日志。改安装目录就设 `PANEL_DIR=/your/path`。
+脚本克隆到 `/opt/vultr-panel`，检查 git 和 Node >= 22，写 systemd 单元并启动。装完用 `systemctl status vultr-panel` 看状态，`journalctl -u vultr-panel -f` 看日志。
+
+改安装目录要把变量传给 sudo，写在 `sudo` 后面才生效：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/soapsama1337/vultr-panel/main/install.sh | sudo PANEL_DIR=/your/path bash
+```
+
+只准备文件、不启用 systemd：`PANEL_NO_SYSTEMD=1` 跳过 systemctl，`PANEL_UNIT=/path/to/unit` 改单元路径。同样的写法传给 sudo。
 
 ### systemd 常驻
 

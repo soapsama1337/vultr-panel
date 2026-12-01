@@ -5,10 +5,15 @@ set -euo pipefail
 
 REPO="https://github.com/soapsama1337/vultr-panel.git"
 DEST="${PANEL_DIR:-/opt/vultr-panel}"
-UNIT="/etc/systemd/system/vultr-panel.service"
+UNIT="${PANEL_UNIT:-/etc/systemd/system/vultr-panel.service}"
 NODE_BIN="$(command -v node || true)"
 
 echo "== Vultr 开机面板部署 =="
+
+if ! command -v git >/dev/null 2>&1; then
+  echo "错误：没找到 git。请先安装 git。"
+  exit 1
+fi
 
 if [ -z "$NODE_BIN" ]; then
   echo "错误：没找到 node。请先安装 Node.js 22 或更高版本。"
@@ -54,8 +59,12 @@ WantedBy=multi-user.target
 EOF
 fi
 
-systemctl daemon-reload
-systemctl enable --now vultr-panel
+if [ "${PANEL_NO_SYSTEMD:-0}" = "1" ]; then
+  echo "PANEL_NO_SYSTEMD=1，跳过 systemctl，只准备文件。"
+else
+  systemctl daemon-reload
+  systemctl enable --now vultr-panel
+fi
 
 echo ""
 echo "== 完成 =="
