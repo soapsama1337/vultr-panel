@@ -1,6 +1,6 @@
 # Vultr 开机面板
 
-参考 [Fearless743/linode-panel](https://github.com/Fearless743/linode-panel) 的架构做的 Vultr 版：单进程 Web 面板，多用户 / 权限组 / 多 API Key 聚合。
+Vultr的开机面版：单进程 Web 面板，多用户 / 权限组 / 多 API Key 聚合。
 
 **核心功能**
 - 实例：列表（按账号分组）、开机 / 关机 / 重启、创建、删除、删机重建、异步任务轮询到就绪、SSH 命令与端口探测
