@@ -60,6 +60,81 @@ node server.js
 
 登录后到「账号」页添加 Vultr API Key，再回「实例」页点「刷新」。
 
+## 部署
+
+项目零依赖，不需要构建，没有 Releases 包。clone 下来用 Node 直接跑。
+
+### 一键安装（Linux + systemd）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/soapsama1337/vultr-panel/main/install.sh | sudo bash
+```
+
+脚本克隆到 `/opt/vultr-panel`，检查 Node >= 22，写 systemd 单元并启动。装完用 `systemctl status vultr-panel` 看状态，`journalctl -u vultr-panel -f` 看日志。改安装目录就设 `PANEL_DIR=/your/path`。
+
+### systemd 常驻
+
+```bash
+# 放到 /opt/vultr-panel
+git clone https://github.com/soapsama1337/vultr-panel.git /opt/vultr-panel
+```
+
+新建 `/etc/systemd/system/vultr-panel.service`：
+
+```ini
+[Unit]
+Description=Vultr Panel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/vultr-panel
+ExecStart=/usr/bin/node server.js
+Restart=always
+RestartSec=5
+Environment=PANEL_STATE=/opt/vultr-panel/data/state.json
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+systemctl daemon-reload
+systemctl enable --now vultr-panel
+systemctl status vultr-panel
+```
+
+日志用 `journalctl -u vultr-panel -f` 看，首次启动的随机管理员密码也在里面。
+
+### 反向代理
+
+面板默认只监听 `127.0.0.1`。要远程访问，前面挂 Nginx + TLS，不要把 `PANEL_BIND` 改成 `0.0.0.0` 裸奔公网。
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name panel.example.com;
+
+    ssl_certificate     /path/to/fullchain.pem;
+    ssl_certificate_key /path/to/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+Vultr 后台 **Account → API → Access Control** 要把面板服务器的出口 IP 加进白名单，否则所有 API 调用返回 401。
+
+### 国内探测机
+
+面板在海外时，自愈必须从大陆视角判定。把 `probe-agent.js` 放到一台国内机上运行，详细配置见「被墙自愈 → 国内探测机」。
+
 ## 环境变量
 
 | 变量 | 默认值 | 说明 |
