@@ -1,0 +1,7 @@
+data/
+ref-linode-panel/
+unslop/
+*.tmp
+*.log
+node_modules/
+.DS_Store
