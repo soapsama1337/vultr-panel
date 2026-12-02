@@ -44,8 +44,6 @@ fi
 
 echo "编译面板（静态二进制，零运行时依赖） ..."
 (cd "$DEST" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o vultr-panel ./cmd/panel)
-echo "编译国内探测机 ..."
-(cd "$DEST" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o probe-agent ./cmd/probe-agent)
 
 # systemd 单元
 if [ ! -f "$UNIT" ]; then

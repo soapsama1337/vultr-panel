@@ -16,12 +16,11 @@ Vultr 开机面板（Go 版）：单进程 Web 服务，编译为单静态二进
 ## 结构
 
 - `cmd/panel`：入口，环境变量解析、启动 HTTP 服务与后台监测、优雅关闭
-- `cmd/probe-agent`：独立国内探测机（必须设 `--token` 才工作）
 - `internal/store`：全部持久化 —— 单文件 JSON（原子写、0600）+ AES-256-GCM + scrypt；**所有读写必须走 Store 方法（内部加锁），锁外禁止直接摸 state**
 - `internal/vultr`：API v2 客户端，cursor 分页、错误归一化、实例归一化
 - `internal/task`：异步任务（内存态，最多留 100 个）、requestId 原子幂等去重；Task 自带互斥锁，任务 goroutine 写、HTTP 序列化读
 - `internal/monitor`：后台监测（被墙自愈、账号组替换）
-- `internal/probe`：TCP 直连 + HTTP 探测，面板与 probe-agent 共用
+- `internal/probe`：TCP 直连 + HTTP 探测（被墙自愈用）
 - `internal/server`：路由（Go 1.22 method pattern）、鉴权中间件、handler、embed 静态资源
 - `web/`：原生 JS 单页（hash 路由，无构建）；`web/embed.go` 的 embed 列表要随静态资源更新
 

@@ -1,0 +1,35 @@
+# Vultr 开机面板 — Docker Compose
+#
+# 用法：
+#   docker compose up -d
+#
+# 对外暴露仍须挂反向代理 + TLS，不要把 8787 直接映射到公网。
+
+services:
+  panel:
+    image: ghcr.io/soapsama1337/vultr-panel:latest
+    container_name: vultr-panel
+    restart: unless-stopped
+    ports:
+      # 默认只绑 127.0.0.1，对外访问请自行加反向代理
+      - "127.0.0.1:8787:8787"
+    environment:
+      PANEL_BIND: "0.0.0.0"
+      PANEL_PORT: "8787"
+      PANEL_STATE: "/data/state.json"
+      TZ: "Asia/Shanghai"
+      # VULTR_API_BASE: "https://api.vultr.com/v2"   # 默认即可
+      # VULTR_PANEL_SECRET_KEY: "your-secret"       # 生产建议固定，不依赖自动生成
+      # PANEL_MONITOR: "1"                           # 设 0 关闭后台监测
+    volumes:
+      - panel-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8787/api/auth/me"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  panel-data:
+    name: vultr-panel-data

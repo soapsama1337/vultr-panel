@@ -1,6 +1,6 @@
 // Package probe 提供被墙自愈所需的两种探测：
 //   - TCP 直连握手（面板本机视角）
-//   - HTTP 探测接口（自带 probe-agent 或第三方检测 API，大陆视角）
+//   - HTTP 探测接口（第三方检测 API，大陆视角）
 //
 // 判定语义：返回 true = 连通，false = 被墙/不可达。
 package probe
@@ -40,7 +40,7 @@ func ProbeTcp(host string, port int, timeout time.Duration) (bool, error) {
 // error 仅表示「探测接口自身不可达」（网络层失败），不计入被墙失败次数；
 // 探测端点明确返回不通（4xx/5xx 或 body 判定）返回 (false, nil)，按被墙计。
 // 支持两种响应格式：
-//  1. 自带 probe-agent：2xx/3xx 状态码 + {"ok":true/false}
+//  1. {"ok":true/false} JSON 格式：2xx/3xx 状态码 + body 直接给布尔判定
 //  2. 外部检测 API（如 api.24kplus.com/ipcheck）：始终 200 + {"code":1,"data":{"tcp":bool}}
 //     参考 linode-panel internal/api/selfheal.go 的 parseBlockCheck
 func ProbeHttp(rawURL string, timeout time.Duration) (bool, error) {
@@ -71,7 +71,7 @@ func ProbeHttp(rawURL string, timeout time.Duration) (bool, error) {
 		Data json.RawMessage `json:"data"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err == nil {
-		// 自带 probe-agent 格式：{"ok":true/false}
+		// {"ok":true/false} 格式
 		if body.OK != nil {
 			return *body.OK, nil
 		}

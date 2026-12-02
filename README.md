@@ -28,8 +28,7 @@ Vultr 多账号实例管理面板，单进程 Web 服务，编译为单静态二
 - [x] 地区、套餐、系统镜像从官方 API 动态拉取，中文地区按大洲分组
 - [x] 实例搜索、状态筛选、预估月费用
 - [x] 账号可用性检测：凭证有效性、可用额度、开机权限（acls）
-- [x] 被墙自愈：TCP/HTTP 探测（自带 probe-agent 或第三方 API），连续失败自动删机重建换 IP，带每日上限
-- [x] 国内探测机（probe-agent.js），从大陆视角判定是否被墙
+- [x] 被墙自愈：TCP/HTTP 探测（第三方 API），连续失败自动删机重建换 IP，带每日上限
 - [x] 账号组替换：凭证失效或额度不足时自动换健康账号重建
 - [x] 开机脚本：创建时注入 cloud-init，重建自动继承
 - [x] 初始 root 密码加密保存，按需解密查看
@@ -79,13 +78,34 @@ cd vultr-panel
 
 项目编译为单静态二进制（CGO 禁用，前端内嵌），目标机器不需要 Go 运行时以外的任何依赖。Releases 里有编译好的二进制；也可以 clone 后自行 `go build`。
 
+### Docker
+
+```bash
+docker run -d \
+  --name vultr-panel \
+  -p 127.0.0.1:8787:8787 \
+  -v panel-data:/data \
+  -e PANEL_BIND=0.0.0.0 \
+  ghcr.io/soapsama1337/vultr-panel:latest
+```
+
+> `PANEL_BIND=0.0.0.0` 仅在容器内需要；对外暴露仍须挂反向代理 + TLS，不要把宿主机端口直接映射到公网。
+
+### Docker Compose
+
+项目自带 `docker-compose.yml`，默认启动面板：
+
+```bash
+docker compose up -d
+```
+
 ### 一键安装（Linux + systemd）
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/soapsama1337/vultr-panel/main/install.sh | sudo bash
 ```
 
-脚本克隆到 `/opt/vultr-panel`，检查 git 和 Go >= 1.26，编译静态二进制（面板 + probe-agent），写 systemd 单元并启动。装完用 `systemctl status vultr-panel` 看状态，`journalctl -u vultr-panel -f` 看日志。
+脚本克隆到 `/opt/vultr-panel`，检查 git 和 Go >= 1.26，编译静态二进制，写 systemd 单元并启动。装完用 `systemctl status vultr-panel` 看状态，`journalctl -u vultr-panel -f` 看日志。
 
 改安装目录要把变量传给 sudo，写在 `sudo` 后面才生效：
 
@@ -154,10 +174,6 @@ server {
 
 Vultr 后台 **Account → API → Access Control** 要把面板服务器的出口 IP 加进白名单，否则所有 API 调用返回 401。
 
-### 国内探测机
-
-面板在海外时，自愈必须从大陆视角判定。把 `probe-agent.js` 放到一台国内机上运行，详细配置见「被墙自愈 → 国内探测机」。
-
 ## 环境变量
 
 | 变量 | 默认值 | 说明 |
@@ -170,7 +186,7 @@ Vultr 后台 **Account → API → Access Control** 要把面板服务器的出�
 | `VULTR_API_BASE` | `https://api.vultr.com/v2` | API 地址（可用于代理或测试） |
 | `PANEL_MONITOR` | 开启 | 设为 `0` 关闭后台监测 |
 | `PANEL_MONITOR_TICK` | `60000` | 后台扫描周期（毫秒） |
-| `PANEL_SELF_HEAL_PROBE` | `https://api.24kplus.com/ipcheck?host={ip}&port={port}&_t={ts}` | 全局探测接口，支持 `{ip}` `{port}` `{ts}` 占位。默认走国内 ipcheck API；可覆盖为自带 probe-agent 或其它第三方 API |
+| `PANEL_SELF_HEAL_PROBE` | `https://api.24kplus.com/ipcheck?host={ip}&port={port}&_t={ts}` | 全局探测接口，支持 `{ip}` `{port}` `{ts}` 占位。默认走国内 ipcheck API；可覆盖为其它第三方 API |
 
 ## 被墙自愈
 
@@ -190,27 +206,7 @@ Vultr 后台 **Account → API → Access Control** 要把面板服务器的出�
 
 要改用其它探测方式，设 `PANEL_SELF_HEAL_PROBE` 环境变量覆盖（支持 `{ip}` `{port}` `{ts}` 占位符）：
 
-#### 方式一：自带探测机（probe-agent）
-
-在一台国内机上部署：
-
-```bash
-go run ./cmd/probe-agent --port 8788 --token YOUR_SECRET
-```
-
-设 `PANEL_SELF_HEAL_PROBE=http://国内机IP:8788/probe?token=YOUR_SECRET&ip={ip}&port={port}`。
-
-探测器接口：`GET /probe?ip=<IP>&port=<端口>&token=<密钥>`
-
-- `200` + `{"ok":true}` = TCP 握手成功
-- `503` + `{"ok":false}` = 握手失败，判定疑似被墙
-- `401` = token 错误
-
-必须设 token，否则探测器拒绝启动。建议用 systemd 常驻，并在国内机防火墙上只放行面板服务器 IP 访问 8788 端口。
-
-注意：探测器必须跑在真实国内机上。带出口代理的沙箱环境里，任意外部 TCP 连接都会被代理接受，探测结果无意义。
-
-#### 方式二：其它第三方检测 API
+#### 其它第三方检测 API
 
 直接填第三方提供的国内 IP 端口检测接口，参考 linode-panel 的实现：
 
@@ -282,12 +278,11 @@ GET    /api/users  /api/groups      POST/PATCH/DELETE /api/users  (admin)
 
 ```
 cmd/panel/         Go 入口：环境变量解析、启动 HTTP 服务与后台监测
-cmd/probe-agent/   国内探测机入口（独立二进制）
 internal/store/    状态、AES-256-GCM 加密、scrypt、权限、缓存、自愈/账号组/事件
 internal/vultr/    Vultr API v2 客户端（分页 / 错误 / 归一化）
 internal/task/    异步任务（创建轮询、删机重建、requestId 幂等去重）
 internal/monitor/ 后台监测：被墙自愈、账号状态、账号组替换
-internal/probe/   TCP 直连 + HTTP 探测（面板与 probe-agent 共用）
+internal/probe/   TCP 直连 + HTTP 探测（被墙自愈用）
 internal/server/  HTTP 路由、鉴权中间件、各业务 handler、静态资源
 web/              前端（index.html / app.js / style.css，编译进二进制）
 tests/            Go 端到端测试（自带 mock 模拟器，-race 可跑）
