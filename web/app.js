@@ -789,8 +789,8 @@ async function openSelfHeal(id) {
         <div class="field"><label>每日重建上限</label><input class="input" id="h-max" type="number" value="${esc(c.maxRebuildPerDay)}" /></div>
       </div>
       <div class="field"><label>国内探测机 URL（可选，支持 {ip} {port} 占位）</label>
-        <input class="input" id="h-probe" value="${esc(c.probeUrl || '')}" placeholder="http://国内机:8788/probe?token=密钥&ip={ip}&port={port}" />
-        <div class="hint">留空 = 从面板本机 tcping。要按大陆视角判定，在国内机运行 probe-agent.js 并填它的地址。</div></div>
+        <input class="input" id="h-probe" value="${esc(c.probeUrl || '')}" placeholder="http://国内机:8788/probe?token=密钥&ip={ip}&port={port} 或 https://api.24kplus.com/ipcheck?host={ip}&port={port}" />
+        <div class="hint">留空 = 从面板本机 tcping。要按大陆视角判定，在国内机运行 probe-agent.js，或填第三方检测 API（如 api.24kplus.com/ipcheck，支持 {ip} {port} 占位，自动解析 data.tcp 字段）。</div></div>
       <div class="notice">当前状态：<strong>${esc(c.lastStatus || '未检测')}</strong>${c.lastError ? '<br />' + esc(c.lastError) : ''}<br />
         连续失败 ${esc(c.failCount || 0)} 次 · 今日已重建 ${esc(c.rebuildsToday || 0)}/${esc(c.maxRebuildPerDay)} 次${c.lastCheckAt ? '<br />上次检测 ' + new Date(c.lastCheckAt).toLocaleString() : ''}</div>
       <div class="modal-foot">

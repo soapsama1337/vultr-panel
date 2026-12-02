@@ -28,7 +28,7 @@ Vultr 多账号实例管理面板，单进程 Web 服务，零外部依赖。支
 - [x] 地区、套餐、系统镜像从官方 API 动态拉取，中文地区按大洲分组
 - [x] 实例搜索、状态筛选、预估月费用
 - [x] 账号可用性检测：凭证有效性、可用额度、开机权限（acls）
-- [x] 被墙自愈：tcping 探测，连续失败自动删机重建换 IP，带每日上限
+- [x] 被墙自愈：TCP/HTTP 探测（自带 probe-agent 或第三方 API），连续失败自动删机重建换 IP，带每日上限
 - [x] 国内探测机（probe-agent.js），从大陆视角判定是否被墙
 - [x] 账号组替换：凭证失效或额度不足时自动换健康账号重建
 - [x] 开机脚本：创建时注入 cloud-init，重建自动继承
@@ -163,13 +163,13 @@ Vultr 后台 **Account → API → Access Control** 要把面板服务器的出�
 | `VULTR_API_BASE` | `https://api.vultr.com/v2` | API 地址（可用于代理或测试） |
 | `PANEL_MONITOR` | 开启 | 设为 `0` 关闭后台监测 |
 | `PANEL_MONITOR_TICK` | `60000` | 后台扫描周期（毫秒） |
-| `PANEL_SELF_HEAL_PROBE` | 空 | 全局探测接口，支持 `{ip}` `{port}` 占位，HTTP 2xx 视为连通 |
+| `PANEL_SELF_HEAL_PROBE` | 空 | 全局探测接口，支持 `{ip}` `{port}` 占位。可填自带 probe-agent 或第三方 API（如 api.24kplus.com/ipcheck），自动解析 JSON body |
 
 ## 被墙自愈
 
 在实例行点「管理」→「自愈设置」开启。
 
-原理：从观测点对实例公网 IP 的指定端口做 TCP 握手。通则大陆访问正常，不通则计一次失败；连续失败达到阈值后自动删机重建换 IP。
+原理：从观测点对实例公网 IP 的指定端口做 TCP 握手（自带 probe-agent 或第三方 API）。通则大陆访问正常，不通则计一次失败；连续失败达到阈值后自动删机重建换 IP。
 
 - 只探测运行中且有公网 IPv4 的实例，关机或无 IP 直接跳过
 - 探测接口本身报错不计入失败次数，避免误判误删机
@@ -179,7 +179,9 @@ Vultr 后台 **Account → API → Access Control** 要把面板服务器的出�
 
 ### 国内探测机
 
-面板默认从本机探测。面板放在海外时，测出来的是海外到实例的连通性，不代表大陆是否被墙。要按大陆视角判定，用项目自带的 `probe-agent.js`。
+面板默认从本机探测。面板放在海外时，测出来的是海外到实例的连通性，不代表大陆是否被墙。要按大陆视角判定，有两种方式：
+
+#### 方式一：自带探测机（probe-agent.js）
 
 在一台国内机上部署：
 
@@ -197,13 +199,27 @@ http://国内机IP:8788/probe?token=YOUR_SECRET&ip={ip}&port={port}
 
 探测器接口：`GET /probe?ip=<IP>&port=<端口>&token=<密钥>`
 
-- `200` = TCP 握手成功
-- `503` = 握手失败，判定疑似被墙
+- `200` + `{"ok":true}` = TCP 握手成功
+- `503` + `{"ok":false}` = 握手失败，判定疑似被墙
 - `401` = token 错误
 
 必须设 token，否则探测器拒绝启动。建议用 systemd 常驻，并在国内机防火墙上只放行面板服务器 IP 访问 8788 端口。
 
 注意：探测器必须跑在真实国内机上。带出口代理的沙箱环境里，任意外部 TCP 连接都会被代理接受，探测结果无意义。
+
+#### 方式二：第三方检测 API
+
+无需自建探测机，直接填第三方提供的国内 IP 端口检测接口。参考 linode-panel 的实现，支持自动解析 JSON 响应体中的 `data.tcp` 字段：
+
+```
+https://api.24kplus.com/ipcheck?host={ip}&port={port}
+```
+
+接口返回 `{"code":1, "data":{"ping":true/false, "tcp":true/false}}`，面板以 `data.tcp` 判定连通性：`true` = 连通，`false` = 被墙。HTTP 状态始终 200，面板会解析 body 而非只看状态码。
+
+`{ip}` `{port}` 占位符同上。也可以设 `PANEL_SELF_HEAL_PROBE` 全局共用。
+
+注意：第三方接口的可用性与判定准确性由提供方决定，建议先手动验证再启用自愈。
 
 ## 账号组替换
 

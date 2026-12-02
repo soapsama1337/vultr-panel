@@ -289,12 +289,36 @@ async function listInstancesLive(keyId) {
   return raw.map((i) => normalizeInstance(i))
 }
 
+// 探测接口返回 true = 连通，false = 被墙。
+// 支持两种响应格式：
+//   1) 自带 probe-agent：200/503 状态码 + {ok:true/false}
+//   2) 外部检测 API（如 api.24kplus.com/ipcheck）：始终 200 + {code:1, data:{tcp:bool}}
+//      参考 linode-panel internal/api/selfheal.go 的 parseBlockCheck
 async function probeHttp(url, timeout = 8000) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeout)
   try {
-    const r = await fetch(url, { signal: controller.signal })
-    return r.status >= 200 && r.status < 400
+    const r = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        // 模拟浏览器请求，避免第三方检测 API 因缺 headers 返回异常
+        'Origin': 'https://www.idcoffer.com',
+        'Accept-Language': 'zh-CN,zh;q=0.9,zh-TW;q=0.8,zh-HK;q=0.7,en-US;q=0.6,en;q=0.5',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
+      },
+    })
+    if (r.status < 200 || r.status >= 400) return false
+    // 2xx/3xx：尝试解析 JSON body 判断真实连通性
+    try {
+      const body = await r.json()
+      // 外部 API 风格：{code:1, data:{ping, tcp}}
+      if (body && typeof body.data === 'object' && body.data && 'tcp' in body.data) {
+        return body.data.tcp === true
+      }
+      // probe-agent 风格：{ok: true/false}
+      if (typeof body.ok === 'boolean') return body.ok
+    } catch { /* 非 JSON 响应，回退到状态码判定 */ }
+    return true
   } finally { clearTimeout(timer) }
 }
 
@@ -726,7 +750,7 @@ if (process.env.PANEL_MONITOR !== '0') {
   monitor.start(tickMs)
   console.log(`后台监测已启动（被墙自愈 / 账号组替换，tick=${tickMs}ms）`)
   if (!process.env.PANEL_SELF_HEAL_PROBE) {
-    console.log('自愈探测方式：面板本机 TCP 直连。要真正从国内探测被墙，请把面板部署在国内，或设置 PANEL_SELF_HEAL_PROBE（支持 {ip} {port} 占位）')
+    console.log('自愈探测方式：面板本机 TCP 直连。要从国内探测被墙，设置 PANEL_SELF_HEAL_PROBE（支持 {ip} {port} 占位，可用自带 probe-agent 或第三方 API 如 api.24kplus.com/ipcheck）')
   }
 }
 
