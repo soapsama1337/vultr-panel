@@ -1,11 +1,25 @@
 {
   "name": "vultr-panel",
-  "version": "0.1.0",
-  "private": true,
-  "description": "Vultr 开机面板（零依赖，Node 22+）",
-  "scripts": {
-    "start": "node server.js",
-    "check": "node --check server.js && node --check lib/store.js && node --check lib/vultr.js && node --check web/app.js"
+  "version": "1.0.0",
+  "description": "[![GitHub release](https://img.shields.io/github/v/release/soapsama1337/vultr-panel?logo=github)](https://github.com/soapsama1337/vultr-panel/releases) [![Stars](https://img.shields.io/github/stars/soapsama1337/vultr-panel?style=social)](https://github.com/soapsama1337/vultr-panel/stargazers)",
+  "main": "index.js",
+  "directories": {
+    "test": "tests"
   },
-  "engines": { "node": ">=22" }
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/soapsama1337/vultr-panel.git"
+  },
+  "keywords": [],
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/soapsama1337/vultr-panel/issues"
+  },
+  "homepage": "https://github.com/soapsama1337/vultr-panel#readme",
+  "dependencies": {
+    "@fontsource-variable/geist": "^5.3.0"
+  }
 }

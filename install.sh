@@ -1,33 +1,38 @@
 #!/usr/bin/env bash
-# Vultr 开机面板一键部署（Linux + systemd）
-# 用法：curl -fsSL https://raw.githubusercontent.com/soapsama1337/vultr-panel/main/install.sh | bash
+# Vultr 开机面板一键部署（Linux + systemd，Go 版）
+# 用法：curl -fsSL https://raw.githubusercontent.com/soapsama1337/vultr-panel/main/install.sh | sudo bash
+# 改安装目录要把变量传给 sudo，写在 sudo 后面才生效：
+#   curl -fsSL ... | sudo PANEL_DIR=/your/path bash
 set -euo pipefail
 
 REPO="https://github.com/soapsama1337/vultr-panel.git"
 DEST="${PANEL_DIR:-/opt/vultr-panel}"
 UNIT="${PANEL_UNIT:-/etc/systemd/system/vultr-panel.service}"
-NODE_BIN="$(command -v node || true)"
 
-echo "== Vultr 开机面板部署 =="
+echo "== Vultr 开机面板部署（Go 版）=="
 
 if ! command -v git >/dev/null 2>&1; then
   echo "错误：没找到 git。请先安装 git。"
   exit 1
 fi
 
-if [ -z "$NODE_BIN" ]; then
-  echo "错误：没找到 node。请先安装 Node.js 22 或更高版本。"
-  echo "  curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -"
-  echo "  sudo apt-get install -y nodejs"
+if ! command -v go >/dev/null 2>&1; then
+  echo "错误：没找到 go。请先安装 Go 1.26 或更高版本。"
+  echo "  https://go.dev/dl/ 下载安装，或用系统包管理器"
   exit 1
 fi
 
-NODE_VER="$("$NODE_BIN" -v | sed 's/^v//' | cut -d. -f1)"
-if [ "$NODE_VER" -lt 22 ]; then
-  echo "错误：Node 版本过低（$("$NODE_BIN" -v)），需要 22 或更高。"
+GO_VER="$((go env GOVERSION | sed 's/^go//' | cut -d. -f1))"
+if [ "$GO_VER" -lt 1 ]; then
+  echo "错误：无法解析 Go 版本（$(go env GOVERSION)）"
   exit 1
 fi
-echo "Node: $("$NODE_BIN" -v)"
+GO_MINOR="$(go env GOVERSION | sed 's/^go//' | cut -d. -f2)"
+if [ "$GO_MINOR" -lt 26 ]; then
+  echo "错误：Go 版本过低（$(go env GOVERSION)），需要 1.26 或更高（go.mod 要求）。"
+  exit 1
+fi
+echo "Go: $(go env GOVERSION)"
 
 if [ ! -d "$DEST/.git" ]; then
   echo "克隆项目到 $DEST ..."
@@ -36,6 +41,11 @@ else
   echo "目录已存在，拉取更新 ..."
   git -C "$DEST" pull --ff-only
 fi
+
+echo "编译面板（静态二进制，零运行时依赖） ..."
+(cd "$DEST" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o vultr-panel ./cmd/panel)
+echo "编译国内探测机 ..."
+(cd "$DEST" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o probe-agent ./cmd/probe-agent)
 
 # systemd 单元
 if [ ! -f "$UNIT" ]; then
@@ -49,7 +59,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=$DEST
-ExecStart=$NODE_BIN server.js
+ExecStart=$DEST/vultr-panel
 Restart=always
 RestartSec=5
 Environment=PANEL_STATE=$DEST/data/state.json

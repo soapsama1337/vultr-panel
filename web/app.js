@@ -172,7 +172,7 @@ const ICONS = {
 }
 
 function icon(name) {
-  return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ''}</svg>`
+  return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ''}</svg>`
 }
 
 function shell(body) {
@@ -183,7 +183,7 @@ function shell(body) {
   ]
   return `
     <aside class="sidebar">
-      <div class="side-brand"><span class="live-dot"></span><div>Vultr 面板<small>运维工作台</small></div></div>
+      <div class="side-brand"><span class="live-dot"></span><div>Vultr 面板</div></div>
       <nav class="side-nav">${nav.map(([k, t]) => `<a href="#/${k}" class="${r === k ? 'active' : ''}">${icon(k)}<span>${t}</span></a>`).join('')}</nav>
       <div class="side-foot">
         <div class="who">${esc(S.me.username)} <span>· ${esc(S.me.groupName)}</span></div>
@@ -239,12 +239,11 @@ function renderLogin() {
     <div class="login-wrap">
       <div class="login-left">
         <div class="login-brand"><span class="live-dot"></span>Vultr 面板</div>
-        <h1>Vultr 运维工作台</h1>
-        <div class="login-sub">多账号实例管理，被墙自动换 IP，账号异常自动替换</div>
+        <h1>登录运维工作台</h1>
         <div class="field"><label>用户名</label><input class="input" id="login-user" autocomplete="username" autofocus /></div>
         <div class="field"><label>密码</label><input class="input" id="login-pass" type="password" autocomplete="current-password" /></div>
         <button class="btn btn-primary" data-act="login">登录</button>
-        <div class="login-note">API Key 以 AES-256-GCM 加密保存在本机，只回显尾 4 位，不会下发到浏览器。<br />默认仅监听 127.0.0.1，对外暴露请自行加反向代理与 TLS。</div>
+        <div class="login-note">API Key 以 AES-256-GCM 加密保存在本机，只回显尾 4 位。</div>
         <button class="btn-link theme-link" data-act="theme-toggle">${document.documentElement.dataset.theme === 'light' ? '切换到夜间' : '切换到白天'}</button>
       </div>
       <div class="login-right">
@@ -262,7 +261,7 @@ function renderLogin() {
             <div><b class="mono">$300.00</b><span>可用额度</span></div>
           </div>
         </div>
-        <div class="login-caption"><span class="live-dot"></span><div>实例在线状态实时可见<br /><span>开机 / 关机 / 重启 / 删机重建</span></div></div>
+        <div class="login-caption"><span class="live-dot"></span><div>实例在线状态实时可见</div></div>
       </div>
     </div>`
   const pass = document.getElementById('login-pass')
@@ -398,8 +397,8 @@ async function loadInstances(silent = false) {
     </div>
     ${S.instances.length ? statsHtml() : ''}
     <div class="notice">
-      <strong>计费提醒</strong> · Vultr 的关机（halt）不会停止计费，只有<strong>删除</strong>实例才停止扣费，预估月费用按全部实例计算。<br />
-      <strong>连接失败</strong> · 若 API 报 401，检查 Vultr 后台 Account → API → Access Control 是否放行本面板服务器出口 IP。
+      <strong>计费提醒</strong> · halt 不停计费，只有删除才停，预估月费用按全部实例计算。<br />
+      <strong>401</strong> · 检查 Vultr 后台 API Access Control 是否放行面板出口 IP。
     </div>
     ${S.keys.length ? `
       <div class="toolbar">
@@ -455,15 +454,13 @@ async function openCreate() {
     <div class="grid-2">
       <div class="field"><label>Vultr 账号</label><select class="select" id="f-key">${S.keys.map((k) => `<option value="${esc(k.id)}">${esc(k.label)} · ****${esc(k.tail)}</option>`).join('')}</select></div>
       <div class="field"><label>地区</label>
-        <input class="input" id="f-region-search" placeholder="搜索更多地区：东京 / nrt / 新加坡 / 法兰克福…" style="margin-bottom:8px" />
-        <select class="select" id="f-region">${regionOptions(S.options.regions)}</select>
-        <div class="hint">机房来自官方 GET /v2/regions，按大洲分组，搜索可展开全部地区</div></div>
+        <input class="input" id="f-region-search" placeholder="搜索更多地区：东京 / nrt / 新加坡 / 法兰克福…" style="margin-bottom:12px" />
+        <select class="select" id="f-region">${regionOptions(S.options.regions)}</select></div>
     </div>
     <div class="grid-2">
       <div class="field"><label>套餐</label><select class="select" id="f-plan"></select>
-        <div class="hint">按所选地区过滤。<label class="btn-link" style="cursor:pointer"><input type="checkbox" id="f-allplans" style="accent-color:var(--accent)" /> 显示全部套餐</label></div></div>
-      <div class="field"><label>系统镜像</label><select class="select" id="f-os">${osOptions(S.options.os)}</select>
-        <div class="hint">来自官方 GET /v2/os，按发行商分组、组内 A-Z 排序；已排除快照 / ISO / 市场应用（它们不能用 os_id 创建）</div></div>
+        <label class="check" style="margin-top:8px"><input type="checkbox" id="f-allplans" style="accent-color:var(--accent)" /><span>显示全部套餐</span></label></div>
+      <div class="field"><label>系统镜像</label><select class="select" id="f-os">${osOptions(S.options.os)}</select></div>
     </div>
     <div class="grid-2">
       <div class="field"><label>标签</label><input class="input" id="f-label" value="vultr-panel" /></div>
@@ -475,11 +472,10 @@ async function openCreate() {
     </div>
     <div class="field"><label>开机脚本 / cloud-init user_data</label>
       <textarea class="textarea" id="f-userdata" placeholder="#cloud-config&#10;# 或 #!/bin/bash 脚本，创建时由 cloud-init 执行"></textarea>
-      <div class="hint">Vultr没有开机脚本 只能在创建时通过 cloud-init 注入；重建时会自动带上。</div>
     </div>
     <label class="check"><input type="checkbox" id="f-savescript" checked /><span>保存此脚本到该实例（重建时自动复用）</span></label>
     <label class="check"><input type="checkbox" id="f-firewall" /><span>自动绑定「允许全部端口」防火墙组<span class="hint">尽力而为，失败不阻塞开机</span></span></label>
-    <label class="check"><input type="checkbox" id="f-ipv6" /><span>启用 IPv6</span></label>
+    <label class="check"><input type="checkbox" id="f-ipv6" checked /><span>启用 IPv6（默认开启）</span></label>
     <div class="modal-foot">
       <button class="btn" data-act="modal-close">取消</button>
       <button class="btn btn-primary" data-act="create-submit">创建并等待就绪</button>
@@ -541,7 +537,7 @@ async function submitCreate() {
 function openManage(id) {
   const i = S.instances.find((x) => x.id === id)
   if (!i) return toast('实例不在列表中，请先刷新', true)
-  const row = (k, v) => `<div class="row-item" style="padding:12px 0"><div class="grow"><div class="meta">${esc(k)}</div><div style="margin-top:2px">${v}</div></div></div>`
+  const row = (k, v) => `<div class="row-item" style="padding:16px 0"><div class="grow"><div class="meta">${esc(k)}</div><div style="margin-top:4px">${v}</div></div></div>`
   openModalWide(`
     <h2>${esc(i.label || i.id)}</h2>
     <div style="margin-bottom:24px">${statusPill(i)}</div>
@@ -570,7 +566,7 @@ async function openScript(id) {
     const d = await api('GET', `/api/instances/${encodeURIComponent(id)}/script`)
     openModal(`
       <h2>开机脚本</h2>
-      <div class="notice">保存后，对该实例执行「重建」时会把这段 user_data 带给新实例。Vultr没有开机脚本 只能在创建时通过 cloud-init 注入；重建时会自动带上。</div>
+      <div class="notice">重建时会把这段 user_data 带给新实例。</div>
       <div class="field"><textarea class="textarea" id="s-text" placeholder="#cloud-config">${esc(d.script)}</textarea></div>
       <div class="modal-foot"><button class="btn" data-act="modal-close">取消</button><button class="btn btn-primary" data-act="script-save" data-id="${esc(id)}">保存</button></div>`)
   } catch (e) { toast(e.message, true) }
@@ -582,7 +578,7 @@ async function openPassword(id) {
     openModal(`
       <h2>初始 root 密码</h2>
       ${d.password
-        ? `<div class="notice"><span class="mono" style="font-size:16px">${esc(d.password)}</span><br /><br />密码在面板数据库中加密保存，仅此处解密展示。建议改用 SSH 公钥登录。</div>
+        ? `<div class="notice"><span class="mono" style="font-size:16px">${esc(d.password)}</span><br /><br />密码加密保存在面板数据库，仅此处解密展示。建议改用 SSH 公钥登录。</div>
            <div class="modal-foot"><button class="btn" data-act="copy" data-text="${esc(d.password)}">复制密码</button><button class="btn btn-primary" data-act="modal-close">关闭</button></div>`
         : `<div class="empty">${esc(d.note || '未保存初始密码')}</div><div class="modal-foot"><button class="btn" data-act="modal-close">关闭</button></div>`}
     `)
@@ -647,7 +643,7 @@ async function loadTasks() {
         <div class="grow"><div class="title">${esc(t.label)}</div>
           <div class="meta">${new Date(t.createdAt).toLocaleString()} · ${esc(t.id)}</div></div>
         ${taskPill(t)}
-        <button class="btn btn-sm" data-act="task-detail" data-id="${esc(t.id)}">查看</button>
+        <div class="row-actions"><button class="btn btn-sm" data-act="task-detail" data-id="${esc(t.id)}">查看</button></div>
       </div>`).join('')}</div>` : '<div class="empty">暂无任务</div>'}`
 }
 
@@ -711,18 +707,19 @@ async function loadAccounts() {
         <div class="meta">替换配置：${esc(t.region || '沿用原实例')} / ${esc(t.plan || '—')} / os_id ${esc(t.os_id || '—')} · 余额阈值 $${esc(g.balanceThreshold)}</div>
         <div class="meta">${esc(g.lastStatus || '未检测')}${g.lastCheckAt ? ' · ' + new Date(g.lastCheckAt).toLocaleString() : ''}</div>
       </div>
-      <button class="btn btn-sm" data-act="group-toggle" data-id="${esc(g.id)}">${g.enabled ? '停用' : '启用'}</button>
-      <button class="btn btn-sm" data-act="group-check" data-id="${esc(g.id)}">立即检测</button>
-      <button class="btn btn-sm" data-act="group-edit" data-id="${esc(g.id)}">编辑</button>
-      ${quarantined.length ? `<button class="btn btn-sm" data-act="group-reset" data-id="${esc(g.id)}">重置隔离</button>` : ''}
-      <button class="btn btn-sm btn-danger" data-act="group-delete" data-id="${esc(g.id)}">删除</button>
+      <div class="row-actions">
+        <button class="btn btn-sm" data-act="group-toggle" data-id="${esc(g.id)}">${g.enabled ? '停用' : '启用'}</button>
+        <button class="btn btn-sm" data-act="group-check" data-id="${esc(g.id)}">立即检测</button>
+        <button class="btn btn-sm" data-act="group-edit" data-id="${esc(g.id)}">编辑</button>
+        ${quarantined.length ? `<button class="btn btn-sm" data-act="group-reset" data-id="${esc(g.id)}">重置隔离</button>` : ''}
+        <button class="btn btn-sm btn-danger" data-act="group-delete" data-id="${esc(g.id)}">删除</button>
+      </div>
     </div>`
   }).join('')
 
   body.innerHTML = `
-    <div class="page-head"><h1>账号状态</h1><div class="page-actions"><button class="btn" data-act="health-refresh">检测状态</button></div></div>
-    <div class="notice"><strong>可用额度 = -balance - pending_charges</strong>。Vultr 的 balance 为<strong>负数</strong>代表有信用额度（赠送金/预存款），不是欠费；账号替换就是按可用额度判定。<br />
-      调用 API 前必须把<strong>本面板服务器的出口 IP</strong> 加入 Vultr 后台 Account → API → Access Control，否则全部 401。API Key 是全账户权限，只存后端、只回显尾 4 位。</div>
+    <div class="page-head"><h1>账号状态</h1><div class="page-actions"><button class="btn" data-act="health-refresh">检测全部</button><button class="btn btn-primary" data-act="key-add-open">添加 API Key</button></div></div>
+    <div class="notice"><strong>可用额度 = -balance - pending_charges</strong>，balance 为负数是信用额度不是欠费。调用 API 前需把面板出口 IP 加进 Vultr API Access Control，否则全部 401。API Key 只存后端、只回显尾 4 位。</div>
     <div class="rows">${S.keys.map((k) => {
       const h = hmap.get(k.id)
       return `<div class="row-item">
@@ -731,21 +728,16 @@ async function loadAccounts() {
           ${h ? `<div class="meta">${esc(h.reason || '')}${h.ok ? ' · balance ' + esc(h.balance) + ' · 未出账 ' + esc(h.pendingCharges) : ''}</div>` : ''}
           ${h && h.canProvision === false ? '<div class="meta" style="color:var(--danger)">该账号不能创建实例</div>' : ''}</div>
         ${healthPill(h)}
-        <button class="btn btn-sm" data-act="key-check" data-id="${esc(k.id)}">检测</button>
-        <button class="btn btn-sm btn-danger" data-act="key-delete" data-id="${esc(k.id)}">移除</button>
+        <div class="row-actions">
+          <button class="btn btn-sm" data-act="key-check" data-id="${esc(k.id)}">检测</button>
+          <button class="btn btn-sm btn-danger" data-act="key-delete" data-id="${esc(k.id)}">移除</button>
+        </div>
       </div>` }).join('') || '<div class="empty">还没有绑定 API Key</div>'}</div>
 
     <div class="page-head" style="margin-top:64px"><h1>账号组（故障自动替换）</h1>
       <div class="page-actions"><button class="btn btn-primary" data-act="group-new">新建账号组</button></div></div>
-    <div class="notice">组内某账号<strong>凭证失效（401/403）</strong>或<strong>可用额度低于阈值</strong>时，面板把该账号下的实例用<strong>组里预填的配置</strong>在另一个可用账号上重建，并尝试删除旧实例。替换后该账号被<strong>隔离</strong>，不再重复触发，需人工确认后重置。同一时间只跑一个替换任务。</div>
-    <div class="rows">${groupsHtml || '<div class="empty">还没有账号组。至少 2 个账号才能组建</div>'}</div>
-
-    <div class="page-head" style="margin-top:64px"><h1>添加 API Key</h1></div>
-    <div class="grid-2">
-      <div class="field"><label>名称</label><input class="input" id="k-label" placeholder="例如：主账号 / 备用账号" /></div>
-      <div class="field"><label>API Key</label><input class="input" id="k-key" type="password" placeholder="粘贴完整 Key" /></div>
-    </div>
-    <button class="btn btn-primary" data-act="key-add">添加</button>`
+    <div class="notice">组内账号凭证失效（401/403）或可用额度低于阈值时，面板用组里预填的配置在另一可用账号上重建实例并删除旧机。替换后账号被隔离，需人工重置。同一时间只跑一个替换任务。</div>
+    <div class="rows">${groupsHtml || '<div class="empty">还没有账号组。至少 2 个账号才能组建</div>'}</div>`
 }
 
 async function addKey() {
@@ -759,6 +751,17 @@ async function addKey() {
   } catch (e) { toast(e.message, true) }
 }
 
+function openAddKeyModal() {
+  openModal(`
+    <h2>添加 API Key</h2>
+    <div class="grid-2">
+      <div class="field"><label>名称</label><input class="input" id="k-label" placeholder="例如：主账号 / 备用账号" /></div>
+      <div class="field"><label>API Key</label><input class="input" id="k-key" type="password" placeholder="粘贴完整 Key" /></div>
+    </div>
+    <div class="modal-foot"><button class="btn" data-act="modal-close">取消</button><button class="btn btn-primary" data-act="key-add">添加</button></div>`)
+  document.getElementById('k-key')?.focus()
+}
+
 // ---------------- 被墙自愈 ----------------
 
 function selfHealFormPayload(id) {
@@ -768,7 +771,6 @@ function selfHealFormPayload(id) {
     intervalSec: Number(document.getElementById('h-interval').value || 300),
     failThreshold: Number(document.getElementById('h-threshold').value || 3),
     maxRebuildPerDay: Number(document.getElementById('h-max').value || 3),
-    probeUrl: document.getElementById('h-probe').value.trim(),
   }
 }
 
@@ -777,8 +779,7 @@ async function openSelfHeal(id) {
     const c = await api('GET', `/api/instances/${encodeURIComponent(id)}/self-heal`)
     openModalWide(`
       <h2>被墙自愈 · ${esc(c.label || id)}</h2>
-      <div class="notice">从观测点对实例公网 IP 的指定端口做 <strong>tcping（TCP 握手）</strong>：通则大陆访问正常，不通则计一次失败，<strong>连续失败达到阈值</strong>后自动<strong>删机重建换公网 IP</strong>。重建 = 删除旧机 + 同配置新建，<strong>磁盘数据丢失</strong>，已设每日上限防止费用失控。<br />
-        默认从<strong>面板本机</strong>探测。要按大陆视角判定，在国内机跑 <strong>probe-agent.js</strong>，下方填它的地址（HTTP 2xx 视为连通）。</div>
+      <div class="notice">从观测点对公网 IP 的指定端口做 tcping：连续失败达阈值后自动删机重建换 IP。重建磁盘数据丢失，有每日上限。默认走国内 ipcheck API（api.24kplus.com/ipcheck）；如需改用其它探测方式，请设置全局环境变量 PANEL_SELF_HEAL_PROBE。</div>
       <label class="check"><input type="checkbox" id="h-enabled" ${c.enabled ? 'checked' : ''} /><span>启用该实例的被墙自愈</span></label>
       <div class="grid-2">
         <div class="field"><label>检测端口</label><input class="input" id="h-port" type="number" value="${esc(c.port)}" /></div>
@@ -788,9 +789,6 @@ async function openSelfHeal(id) {
         <div class="field"><label>连续失败次数阈值</label><input class="input" id="h-threshold" type="number" value="${esc(c.failThreshold)}" /></div>
         <div class="field"><label>每日重建上限</label><input class="input" id="h-max" type="number" value="${esc(c.maxRebuildPerDay)}" /></div>
       </div>
-      <div class="field"><label>国内探测机 URL（可选，支持 {ip} {port} 占位）</label>
-        <input class="input" id="h-probe" value="${esc(c.probeUrl || '')}" placeholder="http://国内机:8788/probe?token=密钥&ip={ip}&port={port} 或 https://api.24kplus.com/ipcheck?host={ip}&port={port}" />
-        <div class="hint">留空 = 从面板本机 tcping。要按大陆视角判定，在国内机运行 probe-agent.js，或填第三方检测 API（如 api.24kplus.com/ipcheck，支持 {ip} {port} 占位，自动解析 data.tcp 字段）。</div></div>
       <div class="notice">当前状态：<strong>${esc(c.lastStatus || '未检测')}</strong>${c.lastError ? '<br />' + esc(c.lastError) : ''}<br />
         连续失败 ${esc(c.failCount || 0)} 次 · 今日已重建 ${esc(c.rebuildsToday || 0)}/${esc(c.maxRebuildPerDay)} 次${c.lastCheckAt ? '<br />上次检测 ' + new Date(c.lastCheckAt).toLocaleString() : ''}</div>
       <div class="modal-foot">
@@ -881,7 +879,7 @@ async function loadEvents() {
   if (!body) return
   body.innerHTML = `
     <div class="page-head"><h1>事件</h1><div class="page-actions"><button class="btn" data-act="events-refresh">刷新</button></div></div>
-    <div class="notice">被墙自愈、账号组替换、删机重建的关键步骤都会记录。删除旧实例失败、达到每日重建上限等<strong>需要人工处理</strong>的情况会以警告标出。</div>
+    <div class="notice">自愈、账号组替换、删机重建的关键步骤都会记录；删除旧实例失败、达到每日重建上限等需人工处理的情况以警告标出。</div>
     ${S.events.length ? `<div class="rows">${S.events.map((e) => `
       <div class="row-item"><div class="grow">
         <div class="title">${esc(e.message)}</div>
@@ -900,8 +898,9 @@ async function loadUsers() {
   const body = document.getElementById('page-body')
   if (!body) return
   body.innerHTML = `
-    <div class="page-head"><h1>用户</h1></div>
-    <div class="notice">权限：${Object.entries(PERM_LABEL).map(([k, v]) => `<strong>${esc(k)}</strong>=${esc(v)}`).join(' · ')}</div>
+    <div class="page-head"><h1>用户</h1>
+      <div class="page-actions"><button class="btn btn-primary" data-act="user-add-open">新建用户</button></div></div>
+    <div class="notice">权限：view=查看 · power=电源 · create=创建/删除 · script=脚本 · admin=管理</div>
     <div class="rows">${S.users.map((u) => `
       <div class="row-item">
         <div class="grow"><div class="title">${esc(u.username)}</div>
@@ -909,15 +908,19 @@ async function loadUsers() {
         <select class="select" style="width:160px" data-act="user-group" data-id="${esc(u.id)}">
           ${S.groups.map((g) => `<option value="${esc(g.id)}" ${g.id === u.groupId ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}
         </select>
-        ${u.id !== S.me.id ? `<button class="btn btn-sm btn-danger" data-act="user-delete" data-id="${esc(u.id)}">删除</button>` : '<span class="subtle">当前登录</span>'}
-      </div>`).join('')}</div>
-    <div class="page-head" style="margin-top:64px"><h1>新建用户</h1></div>
+        ${u.id !== S.me.id ? `<div class="row-actions"><button class="btn btn-sm btn-danger" data-act="user-delete" data-id="${esc(u.id)}">删除</button></div>` : ''}
+      </div>`).join('')}</div>`
+}
+
+function openUserModal() {
+  openModal(`
+    <h2>新建用户</h2>
     <div class="grid-2">
       <div class="field"><label>用户名</label><input class="input" id="u-name" /></div>
       <div class="field"><label>密码</label><input class="input" id="u-pass" type="password" /></div>
     </div>
     <div class="field" style="max-width:280px"><label>权限组</label><select class="select" id="u-group">${S.groups.map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}</select></div>
-    <button class="btn btn-primary" data-act="user-add">创建</button>`
+    <div class="modal-foot"><button class="btn" data-act="modal-close">取消</button><button class="btn btn-primary" data-act="user-add">创建</button></div>`)
 }
 
 function changePasswordModal() {
@@ -971,6 +974,7 @@ document.addEventListener('click', async (e) => {
       case 'create-submit': return submitCreate()
       case 'tasks-refresh': return loadTasks()
       case 'task-detail': return showTask(id)
+      case 'key-add-open': return openAddKeyModal()
       case 'key-add': return addKey()
       case 'key-check': {
         toast('正在检测该账号…')
@@ -1019,6 +1023,7 @@ document.addEventListener('click', async (e) => {
         }); return
       }
       case 'events-refresh': return loadEvents()
+      case 'user-add-open': return openUserModal()
       case 'user-add': {
         await api('POST', '/api/users', {
           username: document.getElementById('u-name').value,
