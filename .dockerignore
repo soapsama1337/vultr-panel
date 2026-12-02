@@ -1,0 +1,27 @@
+# Git
+.git
+.gitignore
+
+# 本地数据（运行时挂载卷，不进镜像）
+data/
+
+# 文档
+README.md
+DESIGN.md
+AGENTS.md
+
+# Node（前端已内嵌进 Go 二进制，不需要）
+node_modules/
+package.json
+package-lock.json
+
+# 部署脚本（systemd 用，Docker 不需要）
+install.sh
+
+# 测试
+tests/
+
+# IDE / OS
+.DS_Store
+*.tmp
+*.log
