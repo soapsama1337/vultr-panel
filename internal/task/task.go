@@ -282,7 +282,11 @@ func (m *Manager) runCreate(t *Task, payload map[string]any, saveScript bool) {
 }
 
 func (m *Manager) waitReady(client *vultr.Client, instanceID string, t *Task) (vultr.Instance, error) {
-	for i := 0; i < pollMax; i++ {
+	// 自适应轮询 + 总时限 10 分钟：前 30 秒每 2 秒查一次（实例通常
+	// 60~90 秒就绪），之后逐步放宽到 15 秒——固定 3 秒轮询会让长任务
+	// 白白发几十次 API 请求。deadline 保证总时长不变。
+	deadline := time.Now().Add(pollMax * pollInterval)
+	for i := 0; ; i++ {
 		raw, err := client.GetInstance(instanceID)
 		if err != nil {
 			return vultr.Instance{}, err
@@ -293,9 +297,17 @@ func (m *Manager) waitReady(client *vultr.Client, instanceID string, t *Task) (v
 		if inst.Status == "active" && inst.PowerStatus == "running" && inst.MainIP != "" {
 			return inst, nil
 		}
-		time.Sleep(pollInterval)
+		interval := pollInterval
+		if i >= 15 { // 30 秒后
+			interval = 15 * time.Second
+		} else if i >= 6 { // 12 秒后
+			interval = 5 * time.Second
+		}
+		if time.Now().Add(interval).After(deadline) {
+			return vultr.Instance{}, fmt.Errorf("等待实例就绪超时（10 分钟）")
+		}
+		time.Sleep(interval)
 	}
-	return vultr.Instance{}, fmt.Errorf("等待实例就绪超时（10 分钟）")
 }
 
 func orDash(s string) string {

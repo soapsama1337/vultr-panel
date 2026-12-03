@@ -529,7 +529,9 @@ func (s *Store) Save() {
 }
 
 func (s *Store) saveLocked() error {
-	data, err := json.MarshalIndent(s.state, "", "  ")
+	// 紧凑 JSON（无缩进）：state.json 是内部文件（0600），缩进只让文件
+	// 大一倍、序列化更慢；Node 版 JSON.parse 同样能读紧凑格式
+	data, err := json.Marshal(s.state)
 	if err != nil {
 		return err
 	}
@@ -845,6 +847,25 @@ func (s *Store) GetCache(keyID string) *InstanceCache {
 	return &cp
 }
 
+// FindInstance 在指定账号缓存里查单个实例，返回拷贝（找不到为 nil）。
+// 与 GetCache 的区别：只拷贝命中的一个实例，而不是整个实例列表——
+// resolveInstance 每次开关机请求都要走这条路径。
+func (s *Store) FindInstance(keyID, instanceID string) *Instance {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	c := s.state.Caches[keyID]
+	if c == nil {
+		return nil
+	}
+	for i := range c.Instances {
+		if c.Instances[i].ID == instanceID {
+			inst := c.Instances[i]
+			return &inst
+		}
+	}
+	return nil
+}
+
 // UpdateCachedInstance 在锁内更新缓存中的单个实例并落盘。
 func (s *Store) UpdateCachedInstance(keyID, instanceID string, fn func(*Instance)) {
 	s.mu.Lock()
@@ -868,6 +889,22 @@ func (s *Store) SetCache(keyID string, instances []Instance) {
 	s.state.Caches[keyID] = &InstanceCache{
 		KeyID: keyID, Instances: instances,
 		FetchedAt: time.Now().UnixMilli(), Stale: false,
+	}
+	_ = s.saveLocked()
+}
+
+// SetCaches 批量写入多个账号的实例缓存并只落盘一次：
+// 刷新全部账号时逐个 SetCache 会写 N 次全量 state（N×3MB 序列化+IO），
+// 合并成一次写盘。返回的 map 供调用方按 keyId 组装响应。
+func (s *Store) SetCaches(caches map[string][]Instance) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UnixMilli()
+	for keyID, instances := range caches {
+		s.state.Caches[keyID] = &InstanceCache{
+			KeyID: keyID, Instances: instances,
+			FetchedAt: now, Stale: false,
+		}
 	}
 	_ = s.saveLocked()
 }

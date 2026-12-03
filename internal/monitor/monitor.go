@@ -189,13 +189,28 @@ func (m *Monitor) CheckOne(cfg *store.SelfHealConfig, force bool) map[string]any
 func labelOf(instanceID string) string { return instanceID }
 
 // selfHealTick 遍历所有启用的自愈配置，运行时状态批量落盘。
+// 各实例的探测相互独立（CheckOne 只碰自己的 SelfHealConfig），用有界并发
+// 并行探测：串行时一轮 tick = N × (API 调用 + 探测)，实例多时一轮要几十秒。
 func (m *Monitor) selfHealTick() {
+	cfgs := make([]*store.SelfHealConfig, 0)
 	for _, cfg := range m.deps.Store.ListSelfHeal() {
-		if !cfg.Enabled {
-			continue
+		if cfg.Enabled {
+			cfgs = append(cfgs, cfg)
 		}
-		m.CheckOne(cfg, false)
 	}
+	// 探测并发上限：探测接口是第三方 API，过高会触发限流；8 足够
+	sem := make(chan struct{}, 8)
+	var wg sync.WaitGroup
+	for _, cfg := range cfgs {
+		wg.Add(1)
+		go func(cfg *store.SelfHealConfig) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			m.CheckOne(cfg, false)
+		}(cfg)
+	}
+	wg.Wait()
 	m.deps.Store.Save()
 }
 
@@ -438,10 +453,21 @@ func (m *Monitor) CheckGroup(group *store.AccountGroup, force bool) map[string]a
 		return map[string]any{"status": "insufficient"}
 	}
 
-	statuses := make([]map[string]any, 0, len(members))
-	for _, kid := range members {
-		statuses = append(statuses, m.AccountStatus(kid))
+	statuses := make([]map[string]any, len(members))
+	// 各账号的 /account 检测相互独立，并行执行（串行时 N 个账号 = N 次
+	// 串行 HTTP，账号多时一轮检测要几十秒）；保持结果顺序与 members 一致
+	sem := make(chan struct{}, 8)
+	var wg sync.WaitGroup
+	for i, kid := range members {
+		wg.Add(1)
+		go func(i int, kid string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			statuses[i] = m.AccountStatus(kid)
+		}(i, kid)
 	}
+	wg.Wait()
 
 	var healthy, broken []map[string]any
 	for _, s := range statuses {

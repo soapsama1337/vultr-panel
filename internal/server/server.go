@@ -245,17 +245,13 @@ func (s *Server) auth(perm string, h http.HandlerFunc) http.HandlerFunc {
 
 // resolveInstance 从当前用户的缓存里定位实例，顺便拿到它归属的 API Key。
 // 这样用户不能拿自己的身份去操作别人的实例。
+// 用 FindInstance 按 key 查找单实例拷贝，避免 GetCache 把该用户所有账号的
+// 实例列表整体深拷贝（每次开关机请求都要走这条路径）。
 func (s *Server) resolveInstance(user map[string]any, instanceID string) (keyID string, inst *store.Instance, err error) {
 	uid := userIDOf(user)
 	for _, k := range s.store.KeysForUser(uid) {
-		c := s.store.GetCache(k.ID)
-		if c == nil {
-			continue
-		}
-		for i := range c.Instances {
-			if c.Instances[i].ID == instanceID {
-				return k.ID, &c.Instances[i], nil
-			}
+		if inst := s.store.FindInstance(k.ID, instanceID); inst != nil {
+			return k.ID, inst, nil
 		}
 	}
 	return "", nil, notFound("实例不在缓存中，请先点击「刷新」。若为刚创建的实例，请等待任务完成")
@@ -289,19 +285,6 @@ func (s *Server) publicInstanceForList(inst *store.Instance, keyID, keyLabel str
 		"sshCommand":      inst.SSHCommand,
 		"hasPassword":     inst.HasPassword,
 	}
-}
-
-func (s *Server) instanceLabel(instanceID string) string {
-	for _, k := range s.store.ListKeys("") {
-		if c := s.store.GetCache(k.ID); c != nil {
-			for _, x := range c.Instances {
-				if x.ID == instanceID {
-					return x.Label
-				}
-			}
-		}
-	}
-	return ""
 }
 
 // ---------- 选项缓存 ----------
@@ -706,20 +689,45 @@ func (s *Server) handleRefreshInstances(w http.ResponseWriter, r *http.Request) 
 		Cached bool   `json:"cached,omitempty"`
 	}
 	results := make([]result, 0, len(keys))
-	for _, k := range keys {
+	type fetch struct {
+		keyID  string
+		label  string
+		raw    []map[string]any
+		err    error
+		cached bool
+	}
+	// 并行拉取各账号实例（限并发 5，避免瞬间打满 Vultr API 限流），
+	// 全部完成后 SetCaches 一次落盘（原来逐个 SetCache = N 次全量写盘）
+	fetched := make([]fetch, len(keys))
+	sem := make(chan struct{}, 5)
+	var wg sync.WaitGroup
+	for i, k := range keys {
+		wg.Add(1)
+		go func(i int, k store.Key) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			raw, err := s.newClient(k.ID).ListInstances()
+			fetched[i] = fetch{keyID: k.ID, label: k.Label, raw: raw, err: err,
+				cached: s.store.GetCache(k.ID) != nil}
+		}(i, k)
+	}
+	wg.Wait()
+
+	caches := map[string][]store.Instance{}
+	for i, k := range keys {
 		rs := result{KeyID: k.ID, Label: k.Label}
-		raw, err := s.newClient(k.ID).ListInstances()
-		if err != nil {
+		if fetched[i].err != nil {
 			rs.OK = false
-			rs.Error = err.Error()
+			rs.Error = fetched[i].err.Error()
 			// GetCache 返回副本，必须走 MarkStale 在锁内置位
-			if s.store.GetCache(k.ID) != nil {
+			if fetched[i].cached {
 				s.store.MarkStale(k.ID)
 				rs.Cached = true
 			}
 		} else {
-			list := make([]store.Instance, 0, len(raw))
-			for _, m := range raw {
+			list := make([]store.Instance, 0, len(fetched[i].raw))
+			for _, m := range fetched[i].raw {
 				inst := vultr.NormalizeMap(m)
 				inst.DefaultPassword = "" // 缓存里绝不落明文密码
 				list = append(list, store.Instance{
@@ -730,11 +738,14 @@ func (s *Server) handleRefreshInstances(w http.ResponseWriter, r *http.Request) 
 					DateCreated: inst.DateCreated, Features: inst.Features,
 				})
 			}
-			s.store.SetCache(k.ID, list)
+			caches[k.ID] = list
 			rs.OK = true
 			rs.Count = len(list)
 		}
 		results = append(results, rs)
+	}
+	if len(caches) > 0 {
+		s.store.SetCaches(caches)
 	}
 	writeJSON(w, 200, map[string]any{"results": results})
 }
@@ -1038,6 +1049,16 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 // ---------- 自愈 handlers ----------
 
 func (s *Server) handleListSelfHeal(w http.ResponseWriter, r *http.Request) {
+	// label 索引一次扫描所有账号缓存（原来每个自愈配置调 instanceLabel，
+	// 复杂度 O(配置数×账号数×实例数)，配置多时列表接口平方级变慢）
+	labelOf := map[string]string{}
+	for _, k := range s.store.ListKeys("") {
+		if c := s.store.GetCache(k.ID); c != nil {
+			for _, x := range c.Instances {
+				labelOf[x.ID] = x.Label
+			}
+		}
+	}
 	out := make([]map[string]any, 0)
 	for _, c := range s.store.ListSelfHeal() {
 		out = append(out, map[string]any{
@@ -1047,7 +1068,7 @@ func (s *Server) handleListSelfHeal(w http.ResponseWriter, r *http.Request) {
 			"failCount":        c.FailCount, "lastCheckAt": c.LastCheckAt, "lastStatus": c.LastStatus,
 			"lastError": c.LastError, "lastActionAt": c.LastActionAt,
 			"rebuildsToday": c.RebuildsToday, "rebuildDay": c.RebuildDay,
-			"label": s.instanceLabel(c.InstanceID),
+			"label": labelOf[c.InstanceID],
 		})
 	}
 	writeJSON(w, 200, out)

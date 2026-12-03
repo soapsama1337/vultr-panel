@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"vultr-panel/internal/server"
 	"vultr-panel/internal/store"
@@ -72,6 +73,13 @@ func main() {
 	httpSrv := &http.Server{
 		Addr:    fmt.Sprintf("%s:%d", *bind, *port),
 		Handler: srv.Router(),
+		// 超时保护：无超时时慢客户端可无限占用连接（slowloris），
+		// 拖垮单进程面板。故意不设 WriteTimeout：账号组 check 接口会同步
+		// 等替换任务完成（最长约 12 分钟），写超时会把它掐断。
+		// 慢速发送请求头由 ReadHeaderTimeout 兜住。
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	// 后台监测：被墙自愈 + 账号组替换。设 PANEL_MONITOR=0 可关闭（调试用）

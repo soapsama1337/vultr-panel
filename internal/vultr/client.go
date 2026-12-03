@@ -79,6 +79,11 @@ type Client struct {
 	HTTP    *http.Client
 }
 
+// sharedHTTPClient 全局复用：http.Client 内部自带连接池（keep-alive），
+// 每次 API 调用新建 client 会导致连接无法复用、每次都重新 TCP+TLS 握手。
+// 超时由每次请求的 context 控制（http.Client.Timeout 不设）。
+var sharedHTTPClient = &http.Client{}
+
 func New(token, baseURL string) *Client {
 	if baseURL == "" {
 		baseURL = DefaultBase
@@ -87,7 +92,7 @@ func New(token, baseURL string) *Client {
 		Token:   token,
 		BaseURL: baseURL,
 		Timeout: 30 * time.Second,
-		HTTP:    &http.Client{Timeout: 0}, // 超时由每次请求控制
+		HTTP:    sharedHTTPClient,
 	}
 }
 

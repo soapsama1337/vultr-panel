@@ -6,6 +6,7 @@
 package probe
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -43,12 +44,26 @@ func ProbeTcp(host string, port int, timeout time.Duration) (bool, error) {
 //  1. {"ok":true/false} JSON 格式：2xx/3xx 状态码 + body 直接给布尔判定
 //  2. 外部检测 API（如 api.24kplus.com/ipcheck）：始终 200 + {"code":1,"data":{"tcp":bool}}
 //     参考 linode-panel internal/api/selfheal.go 的 parseBlockCheck
+//
+// probeSharedTransport 全局复用（http.Transport 内部是连接池；
+// 每次新建 client 会丢掉 keep-alive 连接，探测又高频）。
+// 超时由每次请求的 context 控制（ProbeHttp 的 timeout 参数）。
+var probeSharedTransport = &http.Transport{
+	MaxIdleConns:        16,
+	MaxIdleConnsPerHost: 8,
+	IdleConnTimeout:     90 * time.Second,
+}
+
+// probeSharedClient 复用上面的 Transport。
+var probeSharedClient = &http.Client{Transport: probeSharedTransport}
+
 func ProbeHttp(rawURL string, timeout time.Duration) (bool, error) {
 	if rawURL == "" {
 		return false, nil
 	}
-	probeClient := &http.Client{Timeout: timeout}
-	req, err := http.NewRequest("GET", rawURL, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
 	if err != nil {
 		return false, err
 	}
@@ -56,7 +71,7 @@ func ProbeHttp(rawURL string, timeout time.Duration) (bool, error) {
 	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,zh-TW;q=0.8,zh-HK;q=0.7,en-US;q=0.6,en;q=0.5")
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36")
 
-	resp, err := probeClient.Do(req)
+	resp, err := probeSharedClient.Do(req)
 	if err != nil {
 		return false, err // 网络层失败 = 检测出错，不计入失败次数
 	}
