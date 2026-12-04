@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"sync"
 	"time"
@@ -239,17 +240,18 @@ func (m *Monitor) selfHealTick() {
 // 仅作 expire_date 字段缺失时的回退；真实 API 的 billing history 条目自带 expire_date。
 const promoValidDays = 30
 
-// derivePromoExpiry 推算赠金到期时间（UnixMilli，0 = 推不出）。
+// derivePromo 从 billing history 推算赠金到期与总额（返回 0 = 推不出）。
 // 真实 API 的 billing history 条目带 expire_date（官方文档未列该字段，实测返回）：
 // 优先取最早 expire_date（credit/payment 发放条目，invoice 没有该字段）；
 // 条目没有 expire_date 时回退：最早发放条目日期 + promoValidDays；
 // 再回退最早实例创建时间 + promoValidDays（注册时间的下界）。
-//
-// 返回 (到期ms, 来源标签)。
-func (m *Monitor) derivePromoExpiry(keyID string) (int64, string) {
+// 发放金额（amount 负数 = 入账）取最早发放条目的绝对值。
+// 返回 (到期ms, 发放金额, 来源标签)。
+func (m *Monitor) derivePromo(keyID string) (int64, float64, string) {
 	if hist, err := m.deps.NewClient(keyID).ListBillingHistory(); err == nil {
 		var grantEarliest, expireEarliest time.Time
 		grantFound, expireFound := false, false
+		var grantAmount float64
 		for _, e := range hist {
 			// credit / payment 都是充值/赠金发放；invoice 是账单，无到期概念
 			t := strField(e, "type")
@@ -258,31 +260,33 @@ func (m *Monitor) derivePromoExpiry(keyID string) (int64, string) {
 			}
 			// 精确路径：条目自带 expire_date（格式 "2006-01-02" 或 RFC3339）
 			if exp := strField(e, "expire_date"); exp != "" {
-				if ts, err := time.Parse("2006-01-02", exp); err == nil {
-					if !expireFound || ts.Before(expireEarliest) {
-						expireEarliest, expireFound = ts, true
-					}
+				var ts time.Time
+				if t1, err := time.Parse("2006-01-02", exp); err == nil {
+					ts = t1
+				} else if t2, err := time.Parse(time.RFC3339, exp); err == nil {
+					ts = t2
+				} else {
 					continue
 				}
-				if ts, err := time.Parse(time.RFC3339, exp); err == nil {
-					if !expireFound || ts.Before(expireEarliest) {
-						expireEarliest, expireFound = ts, true
-					}
-					continue
+				if !expireFound || ts.Before(expireEarliest) {
+					expireEarliest, expireFound = ts, true
+					grantAmount = math.Abs(numField(e, "amount"))
 				}
+				continue
 			}
 			// 回退：发放日期
 			if ts, err := time.Parse(time.RFC3339, strField(e, "date")); err == nil {
 				if !grantFound || ts.Before(grantEarliest) {
 					grantEarliest, grantFound = ts, true
+					grantAmount = math.Abs(numField(e, "amount"))
 				}
 			}
 		}
 		if expireFound {
-			return expireEarliest.UnixMilli(), "expire_date"
+			return expireEarliest.UnixMilli(), grantAmount, "expire_date"
 		}
 		if grantFound {
-			return grantEarliest.AddDate(0, 0, promoValidDays).UnixMilli(), "billing"
+			return grantEarliest.AddDate(0, 0, promoValidDays).UnixMilli(), grantAmount, "billing"
 		}
 	}
 	if insts, err := m.deps.ListInstancesLive(keyID); err == nil && len(insts) > 0 {
@@ -296,10 +300,10 @@ func (m *Monitor) derivePromoExpiry(keyID string) (int64, string) {
 			}
 		}
 		if found {
-			return earliest.AddDate(0, 0, promoValidDays).UnixMilli(), "instance"
+			return earliest.AddDate(0, 0, promoValidDays).UnixMilli(), 0, "instance"
 		}
 	}
-	return 0, ""
+	return 0, 0, ""
 }
 
 func (m *Monitor) AccountStatus(keyID string) map[string]any {
@@ -327,13 +331,19 @@ func (m *Monitor) AccountStatus(keyID string) map[string]any {
 		out["name"] = strField(acc, "name")
 		out["acls"] = acls
 		out["canProvision"] = canProvision
-		// 赠金到期自动推算：未手登记时用 billing history 最早 credit 条目 + 30 天
+		// 赠金到期/总额自动推算：未手登记时用 billing history（手登记值优先）
 		if k, kerr := m.deps.Store.GetKey(keyID); kerr == nil {
 			if k.PromoExpireAt == 0 {
-				if ts, src := m.derivePromoExpiry(keyID); ts > 0 {
+				if ts, amt, src := m.derivePromo(keyID); ts > 0 {
 					m.deps.Store.SetKeyPromoExpire(keyID, ts)
 					out["promoExpireAt"] = ts
 					out["promoExpireAtSource"] = src
+					// 总额未手登记时顺带补全（amount 负数 = 入账）
+					if k.PromoTotal <= 0 && amt > 0 {
+						m.deps.Store.SetKeyPromoTotal(keyID, amt)
+						out["promoTotal"] = amt
+						out["promoTotalSource"] = src
+					}
 				}
 			} else {
 				out["promoExpireAt"] = k.PromoExpireAt

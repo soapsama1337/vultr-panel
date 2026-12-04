@@ -100,6 +100,7 @@ func TestE2EMonitor(t *testing.T) {
 	})
 	h.callArray("GET", "/api/account/health", nil) // 触发健康检测（含推算）
 	derived := false
+	derivedTotal := false
 	deadline = nowPlus(10 * time.Second)
 	for time.Now().Before(deadline) {
 		tokens := h.callArray("GET", "/api/account/tokens", nil)
@@ -108,15 +109,21 @@ func TestE2EMonitor(t *testing.T) {
 				if k["promoExpireAt"] != nil && k["promoExpireAt"] != float64(0) {
 					derived = true
 				}
+				if k["promoTotal"] == float64(300) {
+					derivedTotal = true
+				}
 			}
 		}
-		if derived {
+		if derived && derivedTotal {
 			break
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
 	if !derived {
 		t.Error("未手登记的账号 C 未能从 billing history 推算出赠金到期时间")
+	}
+	if !derivedTotal {
+		t.Error("未手登记的账号 C 未能从 billing history 推算出赠金总额（应为 $300）")
 	}
 
 	// ---- 两个账号都配替代 Token：A 赠金有效不迁移，B 赠金过期自动迁移 ----

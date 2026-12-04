@@ -1647,6 +1647,21 @@ func (s *Store) SetKeyPromoExpire(keyID string, ts int64) error {
 	return errors.New("账号不存在")
 }
 
+// SetKeyPromoTotal 设置赠金总额（美元）。
+// 调用方负责保证不覆盖手登记值（monitor 推算仅在未登记时写入）。
+func (s *Store) SetKeyPromoTotal(keyID string, total float64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.state.Keys {
+		if s.state.Keys[i].ID != keyID {
+			continue
+		}
+		s.state.Keys[i].PromoTotal = total
+		return s.saveLocked()
+	}
+	return errors.New("账号不存在")
+}
+
 // GetKeyReplacement 解密替代 Token（仅在内存中使用）。
 func (s *Store) GetKeyReplacement(keyID string) (string, error) {
 	s.mu.RLock()
