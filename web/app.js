@@ -905,9 +905,9 @@ function openTGModal() {
       <div class="field"><label>赠金到期前 N 天告警</label><input class="input" id="t-days" type="number" value="${esc(t.expireWarnDays ?? 3)}" /></div>
     </div>
     <div class="grid-2">
-      <div class="field"><label>赠金剩余告警（%）</label><input class="input" id="t-pct" type="number" step="1" value="${esc(tg.promoRemainPercent ?? 10)}" />
+      <div class="field"><label>赠金剩余告警（%）</label><input class="input" id="t-pct" type="number" step="1" value="${esc(t.promoRemainPercent ?? 10)}" />
         <div class="hint">预估赠金剩余低于总额此百分比时告警（如 10 = 剩 10% 时）</div></div>
-      <div class="field"><label>赠金 runway 告警（天）</label><input class="input" id="t-runway" type="number" value="${esc(tg.promoRunwayDays ?? 5)}" />
+      <div class="field"><label>赠金 runway 告警（天）</label><input class="input" id="t-runway" type="number" value="${esc(t.promoRunwayDays ?? 5)}" />
         <div class="hint">按当前消耗速度，赠金还能撑的天数低于此值时告警（如 5 = 还能撑 5 天内）</div></div>
     </div>
     <div class="hint">获取 Chat ID：给机器人发一条消息后访问 <span class="mono">https://api.telegram.org/bot&lt;TOKEN&gt;/getUpdates</span>，从 "chat":{"id":...} 里取</div>
