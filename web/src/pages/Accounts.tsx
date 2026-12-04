@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { useApp } from '../store'
 import { api } from '../lib/api'
-import { Button, Notice, Pill } from '../components/ui'
+import { Button, Pill } from '../components/ui'
 import { promoDaysLeft } from '../lib/format'
 import type { Health, Key } from '../lib/types'
 
@@ -97,8 +97,6 @@ export function Accounts() {
         {keys.length === 0 && <div className="empty">还没有绑定 API Key</div>}
       </div>
 
-      <div className="page-head" style={{ marginTop: 64 }}><h1>替代 Token（故障迁移）</h1></div>
-      <Notice>赠金耗尽 / 过期 / API 失效时实例自动迁移到替代 Token 账号，原 Token 自动作废。</Notice>
     </>
   )
 }
