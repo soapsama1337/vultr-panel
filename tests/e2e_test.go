@@ -195,6 +195,66 @@ func TestE2E(t *testing.T) {
 	// 等任务终态再结束，避免任务 goroutine 在 TempDir 清理后仍写 state.json
 	h.waitTask(first["taskId"].(string), "幂等")
 	t.Logf("requestId 幂等：同一任务 %v", first["taskId"])
+
+	// 20. DDNS 配置保存 / 读取（同步走 DNS API，mock 未实现时优雅失败）
+	ddnsInst := h.call("POST", "/api/account/instances", map[string]any{
+		"keyId": k["id"], "region": "nrt", "plan": "vc2-1c-2gb", "os_id": float64(1743),
+		"label": "ddns-test",
+	})
+	ddnsTask := h.waitTask(ddnsInst["taskId"].(string), "DDNS 测试实例")
+	ddnsID, _ := ddnsTask["instanceId"].(string)
+	ddns := h.call("PUT", "/api/instances/"+ddnsID+"/ddns", map[string]any{
+		"enabled": true, "zoneId": "zone-123", "hostname": "node1", "ttl": float64(300), "proxied": true,
+	})
+	if got, _ := ddns["hostname"].(string); got != "node1" {
+		t.Errorf("DDNS 配置保存失败: %v", ddns)
+	}
+	ddnsGet := h.call("GET", "/api/instances/"+ddnsID+"/ddns", nil)
+	if got, _ := ddnsGet["hostname"].(string); got != "node1" || ddnsGet["enabled"] != true {
+		t.Errorf("DDNS 配置读取失败: %v", ddnsGet)
+	}
+	// 21b. Cloudflare 凭证保存：Key 加密落盘、API 不回显
+	cfCfg := h.call("PUT", "/api/cf", map[string]any{
+		"email": "me@example.com", "apiKey": "CF-SECRET-KEY-9999",
+	})
+	if cfCfg["email"] != "me@example.com" || cfCfg["configured"] != true || mapValueContains(cfCfg, "CF-SECRET-KEY-9999") {
+		t.Errorf("Cloudflare 凭证保存失败（Key 泄露）: %v", cfCfg)
+	}
+	cfGet := h.call("GET", "/api/cf", nil)
+	if cfGet["email"] != "me@example.com" || mapValueContains(cfGet, "CF-SECRET-KEY-9999") {
+		t.Errorf("Cloudflare 凭证读取失败（Key 泄露）: %v", cfGet)
+	}
+	// 21. TG 通知配置保存：Token 加密落盘、API 不回显
+	tg := h.call("PUT", "/api/tg", map[string]any{
+		"enabled": true, "chatId": "123456", "lowCredit": float64(10), "expireWarnDays": float64(3),
+		"promoRemainPercent": float64(10), "promoRunwayDays": float64(5),
+		"botToken": "TG-BOT-TOKEN-SECRET",
+	})
+	if tg["configured"] != true || mapValueContains(tg, "TG-BOT-TOKEN-SECRET") {
+		t.Errorf("TG 配置保存失败（Token 泄露）: %v", tg)
+	}
+	if pct, _ := tg["promoRemainPercent"].(float64); pct != 10 {
+		t.Errorf("赠金剩余百分比阈值保存失败: %v", tg)
+	}
+	if days, _ := tg["promoRunwayDays"].(float64); days != 5 {
+		t.Errorf("赠金 runway 天数阈值保存失败: %v", tg)
+	}
+	tgGet := h.call("GET", "/api/tg", nil)
+	if mapValueContains(tgGet, "TG-BOT-TOKEN-SECRET") {
+		t.Errorf("TG 配置读取泄露 Token: %v", tgGet)
+	}
+	// 22. 账号赠金到期时间 / 赠金总额 PATCH
+	patch := h.call("PATCH", "/api/account/tokens/"+k["id"].(string), map[string]any{
+		"promoExpireAt": float64(4102444800000), "promoTotal": float64(100),
+	})
+	if promo, _ := patch["promoExpireAt"].(float64); promo != 4102444800000 {
+		t.Errorf("赠金到期时间更新失败: %v", patch)
+	}
+	if total, _ := patch["promoTotal"].(float64); total != 100 {
+		t.Errorf("赠金总额更新失败: %v", patch)
+	}
+	// 23. TG 未启用时不因缺 Token 报错（保存 enabled=false + 空 Token）
+	h.call("PUT", "/api/tg", map[string]any{"enabled": false})
 }
 
 func asArray(v any) []any {

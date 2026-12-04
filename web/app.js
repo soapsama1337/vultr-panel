@@ -11,12 +11,13 @@ const S = {
   options: null,
   instances: [],
   health: [],
-  accountGroups: [],
   events: [],
   filter: { text: '', status: '' },
   tasks: [],
   users: [],
   groups: [],
+  tg: null,
+  cf: null,
   pollTimer: null,
 }
 
@@ -550,6 +551,7 @@ function openManage(id) {
       <button class="btn" data-act="inst-password" data-id="${esc(id)}">初始密码</button>
       <button class="btn" data-act="inst-script" data-id="${esc(id)}">开机脚本</button>
       <button class="btn" data-act="inst-selfheal" data-id="${esc(id)}">自愈设置</button>
+      <button class="btn" data-act="inst-ddns" data-id="${esc(id)}">DDNS 设置</button>
       <button class="btn" data-act="inst-rebuild" data-id="${esc(id)}">删机重建</button>
       <button class="btn btn-danger" data-act="inst-delete" data-id="${esc(id)}">删除实例</button>
     </div>`)
@@ -685,61 +687,80 @@ async function loadAccounts() {
   try {
     S.keys = await api('GET', '/api/account/tokens')
     S.health = await api('GET', '/api/account/health')
-    S.accountGroups = await api('GET', '/api/account-groups')
+    S.tg = await api('GET', '/api/tg')
   } catch (e) { toast(e.message, true) }
   if (route() !== 'accounts') return
   const body = document.getElementById('page-body')
   if (!body) return
   const hmap = new Map(S.health.map((h) => [h.keyId, h]))
 
-  const groupsHtml = S.accountGroups.map((g) => {
-    const quarantined = Object.keys(g.quarantined || {})
-    const t = g.target || {}
-    return `<div class="row-item">
+
+  const tg = S.tg || {}
+  const tgCard = `
+    <div class="page-head" style="margin-top:64px"><h1>Telegram 通知</h1>
+      <div class="page-actions"><button class="btn btn-primary" data-act="tg-save">保存</button></div></div>
+    <div class="rows"><div class="row-item">
       <div class="grow">
-        <div class="title">${esc(g.name)} ${g.enabled ? '' : '<span class="pill">已停用</span>'}</div>
-        <div class="meta">成员：${(g.keyIds || []).map((kid) => esc(keyLabel(kid)) + (quarantined.includes(kid) ? '（已隔离）' : '')).join('、')}</div>
-        <div class="meta">替换配置：${esc(t.region || '沿用原实例')} / ${esc(t.plan || '—')} / os_id ${esc(t.os_id || '—')} · 余额阈值 $${esc(g.balanceThreshold)}</div>
-        <div class="meta">${esc(g.lastStatus || '未检测')}${g.lastCheckAt ? ' · ' + new Date(g.lastCheckAt).toLocaleString() : ''}</div>
+        <div class="title">${tg.enabled ? `<span class="pill ok">已启用</span>` : '<span class="pill">未启用</span>'}</div>
+        <div class="meta">Bot Token：${tg.configured ? '已配置（******）' : '未配置'} · Chat ID：${esc(tg.chatId || '未设置')}</div>
+        <div class="meta">额度告警阈值 $${esc(tg.lowCredit ?? 10)} · 赠金到期前 ${esc(tg.expireWarnDays ?? 3)} 天告警 · 赠金剩 ${esc(tg.promoRemainPercent ?? 10)}% 或还能撑 ${esc(tg.promoRunwayDays ?? 5)} 天告警</div>
+        <div class="meta">告警内容：账号可用额度不足 / 赠金即将过期（需在下方为各账号登记赠金过期时间）</div>
       </div>
       <div class="row-actions">
-        <button class="btn btn-sm" data-act="group-toggle" data-id="${esc(g.id)}">${g.enabled ? '停用' : '启用'}</button>
-        <button class="btn btn-sm" data-act="group-check" data-id="${esc(g.id)}">立即检测</button>
-        <button class="btn btn-sm" data-act="group-edit" data-id="${esc(g.id)}">编辑</button>
-        ${quarantined.length ? `<button class="btn btn-sm" data-act="group-reset" data-id="${esc(g.id)}">重置隔离</button>` : ''}
-        <button class="btn btn-sm btn-danger" data-act="group-delete" data-id="${esc(g.id)}">删除</button>
+        <button class="btn btn-sm" data-act="tg-edit">编辑</button>
       </div>
-    </div>`
-  }).join('')
+    </div></div>`
 
   body.innerHTML = `
     <div class="page-head"><h1>账号状态</h1><div class="page-actions"><button class="btn" data-act="health-refresh">检测全部</button><button class="btn btn-primary" data-act="key-add-open">添加 API Key</button></div></div>
     <div class="notice">调用 API 前需把面板出口 IP 加进 Vultr 后台的 API Access Control，否则会全部 401。</div>
     <div class="rows">${S.keys.map((k) => {
       const h = hmap.get(k.id)
+      const promo = k.promoExpireAt ? `<div class="meta">赠金到期：${new Date(k.promoExpireAt).toLocaleDateString()}${promoDaysLeft(k.promoExpireAt) !== null ? `（剩 ${promoDaysLeft(k.promoExpireAt)} 天）` : ''}</div>` : ''
+      const promoAmt = k.promoTotal > 0 ? `<div class="meta">预估赠金剩余 $${(k.promoTotal - k.promoSpent).toFixed(2)} / $${k.promoTotal.toFixed(2)}（按实例月费自估）</div>` : ''
       return `<div class="row-item">
-        <div class="grow"><div class="title">${esc(k.label)}</div>
+        <div class="grow"><div class="title">${esc(k.label)} ${k.invalidated ? '<span class="pill bad">已作废</span>' : ''}</div>
           <div class="meta mono">****${esc(k.tail)} · ${esc(k.id)}</div>
+          ${k.pendingReplace ? '<div class="meta" style="color:var(--warn)">账号不可用，实例配置已保存本地——配置替代 Token 后自动迁移</div>' : ''}
           ${h ? `<div class="meta">${esc(h.reason || '')}${h.ok ? ' · balance ' + esc(h.balance) + ' · 未出账 ' + esc(h.pendingCharges) : ''}</div>` : ''}
-          ${h && h.canProvision === false ? '<div class="meta" style="color:var(--danger)">该账号不能创建实例</div>' : ''}</div>
+          ${h && h.canProvision === false ? '<div class="meta" style="color:var(--danger)">该账号不能创建实例</div>' : ''}
+          ${k.hasReplacement ? '<div class="meta">替代 Token：已配置（赠金耗尽 / 过期 / API 失效时实例自动迁移过去）</div>' : ''}
+          ${promo}${promoAmt}</div>
         ${healthPill(h)}
         <div class="row-actions">
           <button class="btn btn-sm" data-act="key-check" data-id="${esc(k.id)}">检测</button>
+          <button class="btn btn-sm" data-act="key-promo" data-id="${esc(k.id)}">赠金登记</button>
+          ${k.hasReplacement ? `<button class="btn btn-sm btn-danger" data-act="key-replace-now" data-id="${esc(k.id)}">立即迁移</button>` : `<button class="btn btn-sm" data-act="key-repl-open" data-id="${esc(k.id)}">替代 Token</button>`}
           <button class="btn btn-sm btn-danger" data-act="key-delete" data-id="${esc(k.id)}">移除</button>
         </div>
       </div>` }).join('') || '<div class="empty">还没有绑定 API Key</div>'}</div>
 
-    <div class="page-head" style="margin-top:64px"><h1>账号组（故障自动替换）</h1>
-      <div class="page-actions"><button class="btn btn-primary" data-act="group-new">新建账号组</button></div></div>
-    <div class="rows">${groupsHtml || '<div class="empty">还没有账号组。至少 2 个账号才能组建</div>'}</div>`
+    ${tgCard}
+
+    <div class="page-head" style="margin-top:64px"><h1>替代 Token（故障迁移）</h1></div>
+    <div class="notice">为账号配置替代 Token 后，监测循环发现原账号不可用（赠金消耗完 / 赠金过期 / 401 / 网络失败）时会立即把其实例按原配置（地区/套餐/镜像/开机脚本）全部迁移到替代账号，创建成功并删旧实例后原 Token 自动作废。替代 Token 可指向另一个 Vultr 账号或同一个账号的新 Key。</div>`
+}
+
+// 赠金剩余天数（null = 未登记 / 已过期由调用方显示）
+function promoDaysLeft(expireAt) {
+  if (!expireAt) return null
+  const days = Math.ceil((expireAt - Date.now()) / 86400000)
+  return days < 0 ? 0 : days
 }
 
 async function addKey() {
   const label = document.getElementById('k-label').value
   const key = document.getElementById('k-key').value
   if (!key.trim()) { toast('请填写 API Key', true); return }
+  const promoInput = document.getElementById('k-promo')
+  let promoExpireAt = 0
+  if (promoInput && promoInput.value) {
+    const d = new Date(promoInput.value)
+    if (!isNaN(d.getTime())) promoExpireAt = d.getTime()
+  }
+  const promoTotal = Number(document.getElementById('k-total').value || 0)
   try {
-    await api('POST', '/api/account/tokens', { label, apiKey: key })
+    await api('POST', '/api/account/tokens', { label, apiKey: key, promoExpireAt, promoTotal })
     toast('已添加')
     loadAccounts()
   } catch (e) { toast(e.message, true) }
@@ -752,8 +773,89 @@ function openAddKeyModal() {
       <div class="field"><label>名称</label><input class="input" id="k-label" placeholder="例如：主账号 / 备用账号" /></div>
       <div class="field"><label>API Key</label><input class="input" id="k-key" type="password" placeholder="粘贴完整 Key" /></div>
     </div>
+    <div class="grid-2">
+      <div class="field"><label>赠金到期时间（可选）</label><input class="input" id="k-promo" type="date" />
+        <div class="hint">Vultr API 不返回赠金过期日。试用赠金一般 30 天、匹配赠金 12 个月；到期后实例按真钱计费，务必登记以便提前告警</div></div>
+      <div class="field"><label>赠金总额（美元，可选）</label><input class="input" id="k-total" type="number" step="0.01" placeholder="如试用赠金 100" />
+        <div class="hint">配合实例月费自估剩余赠金（Vultr API 不返回赠金余额）</div></div>
+    </div>
     <div class="modal-foot"><button class="btn" data-act="modal-close">取消</button><button class="btn btn-primary" data-act="key-add">添加</button></div>`)
   document.getElementById('k-key')?.focus()
+}
+
+// ---------------- 赠金到期编辑 ----------------
+
+async function openPromoModal(keyId) {
+  const k = S.keys.find((x) => x.id === keyId)
+  if (!k) return
+  openModal(`
+    <h2>赠金登记 · ${esc(k.label)}</h2>
+    <div class="grid-2">
+      <div class="field"><label>到期日期（留空清除登记）</label><input class="input" id="p-date" type="date" value="${k.promoExpireAt ? new Date(k.promoExpireAt).toISOString().slice(0, 10) : ''}" /></div>
+      <div class="field"><label>赠金总额（美元）</label><input class="input" id="p-total" type="number" step="0.01" value="${k.promoTotal > 0 ? k.promoTotal : ''}" placeholder="如试用赠金 100" /></div>
+    </div>
+    <div class="hint">到期后实例若仍在运行将按真钱计费。登记后监测循环会在到期前 ${esc((S.tg && S.tg.expireWarnDays) || 3)} 天推送告警；赠金总额配合实例月费自估剩余赠金（Vultr API 不返回赠金余额）</div>
+    <div class="modal-foot"><button class="btn" data-act="modal-close">取消</button><button class="btn btn-primary" data-act="promo-save" data-id="${esc(keyId)}">保存</button></div>`)
+}
+
+async function savePromo(keyId) {
+  const v = document.getElementById('p-date').value
+  let promoExpireAt = 0
+  if (v) {
+    const d = new Date(v)
+    if (!isNaN(d.getTime())) promoExpireAt = d.getTime()
+  }
+  const total = Number(document.getElementById('p-total').value || 0)
+  try {
+    await api('PATCH', `/api/account/tokens/${encodeURIComponent(keyId)}`, { promoExpireAt, promoTotal: total })
+    toast('已保存')
+    closeModal()
+    loadAccounts()
+  } catch (e) { toast(e.message, true) }
+}
+
+// ---------------- Telegram 通知 ----------------
+
+function openTGModal() {
+  const t = S.tg || {}
+  openModalWide(`
+    <h2>Telegram 通知配置</h2>
+    <label class="check"><input type="checkbox" id="t-enabled" ${t.enabled ? 'checked' : ''} /><span>启用通知（额度不足 / 赠金到期告警）</span></label>
+    <div class="grid-2">
+      <div class="field"><label>Bot Token</label><input class="input" id="t-token" type="password" placeholder="${t.configured ? '已配置，留空不修改' : '向 @BotFather 申请后粘贴'}" /></div>
+      <div class="field"><label>Chat ID</label><input class="input" id="t-chat" value="${esc(t.chatId || '')}" placeholder="与机器人对话后从消息里拿，或用 userinfo bot" /></div>
+    </div>
+    <div class="grid-2">
+      <div class="field"><label>额度告警阈值（美元）</label><input class="input" id="t-low" type="number" step="0.01" value="${esc(t.lowCredit ?? 10)}" />
+        <div class="hint">可用额度低于此值时告警</div></div>
+      <div class="field"><label>赠金到期前 N 天告警</label><input class="input" id="t-days" type="number" value="${esc(t.expireWarnDays ?? 3)}" /></div>
+    </div>
+    <div class="grid-2">
+      <div class="field"><label>赠金剩余告警（%）</label><input class="input" id="t-pct" type="number" step="1" value="${esc(tg.promoRemainPercent ?? 10)}" />
+        <div class="hint">预估赠金剩余低于总额此百分比时告警（如 10 = 剩 10% 时）</div></div>
+      <div class="field"><label>赠金 runway 告警（天）</label><input class="input" id="t-runway" type="number" value="${esc(tg.promoRunwayDays ?? 5)}" />
+        <div class="hint">按当前消耗速度，赠金还能撑的天数低于此值时告警（如 5 = 还能撑 5 天内）</div></div>
+    </div>
+    <div class="hint">获取 Chat ID：给机器人发一条消息后访问 <span class="mono">https://api.telegram.org/bot&lt;TOKEN&gt;/getUpdates</span>，从 "chat":{"id":...} 里取</div>
+    <div class="modal-foot"><button class="btn" data-act="modal-close">取消</button><button class="btn btn-primary" data-act="tg-modal-save">保存</button></div>`)
+}
+
+async function saveTGModal() {
+  const payload = {
+    enabled: document.getElementById('t-enabled').checked,
+    chatId: document.getElementById('t-chat').value.trim(),
+    lowCredit: Number(document.getElementById('t-low').value || 10),
+    expireWarnDays: Number(document.getElementById('t-days').value || 3),
+    promoRemainPercent: Number(document.getElementById('t-pct').value || 10),
+    promoRunwayDays: Number(document.getElementById('t-runway').value || 5),
+    botToken: document.getElementById('t-token').value,
+  }
+  try {
+    S.tg = await api('PUT', '/api/tg', payload)
+    toast('已保存')
+    closeModal()
+    loadAccounts()
+  } catch (e) { toast(e.message, true) }
 }
 
 // ---------------- 被墙自愈 ----------------
@@ -805,61 +907,103 @@ async function saveSelfHeal(id, thenCheck = false) {
   } catch (e) { toast(e.message, true) }
 }
 
-// ---------------- 账号组 ----------------
+// ---------------- DDNS ----------------
 
-async function openGroupModal(group) {
-  if (S.keys.length < 2) { toast('至少需要 2 个账号才能建组', true); return }
-  try { S.options = await api('GET', '/api/account/options') } catch { S.options = S.options || { regions: [], plans: [], os: [] } }
-  const g = group || { name: '', keyIds: [], balanceThreshold: 5, enabled: true, target: {} }
-  const t = g.target || {}
-  openModalWide(`
-    <h2>${group ? '编辑账号组' : '新建账号组'}</h2>
-    <div class="field"><label>组名</label><input class="input" id="g-name" value="${esc(g.name)}" placeholder="例如：生产 / 备用" /></div>
-    <div class="field"><label>成员账号（至少 2 个）</label>
-      ${S.keys.map((k) => `<label class="check"><input type="checkbox" class="g-member" value="${esc(k.id)}" ${(g.keyIds || []).includes(k.id) ? 'checked' : ''} /><span>${esc(k.label)} · ****${esc(k.tail)}</span></label>`).join('')}
-    </div>
-    <div class="grid-2">
-      <div class="field"><label>可用额度阈值（美元）</label><input class="input" id="g-threshold" type="number" step="0.01" value="${esc(g.balanceThreshold)}" />
-        <div class="hint">可用额度低于此值即判定账号不可用</div></div>
-      <div class="field"><label>新实例标签（留空沿用原标签）</label><input class="input" id="g-label" value="${esc(t.label || '')}" /></div>
-    </div>
-    <div class="grid-2">
-      <div class="field"><label>地区</label><input class="input" id="g-region" list="dl-region" value="${esc(t.region || '')}" placeholder="留空沿用原实例" />
-        <datalist id="dl-region">${(S.options.regions || []).map((r) => `<option value="${esc(r.id)}">${esc(regionLabel(r.id, r.city, r.country))}</option>`).join('')}</datalist></div>
-      <div class="field"><label>套餐</label><input class="input" id="g-plan" list="dl-plan" value="${esc(t.plan || '')}" placeholder="留空沿用原实例" />
-        <datalist id="dl-plan">${(S.options.plans || []).map((p) => `<option value="${esc(p.id)}">${esc(p.vcpu)} vCPU / ${esc(p.ram)} MB · $${esc(p.price)}/月</option>`).join('')}</datalist></div>
-    </div>
-    <div class="grid-2">
-      <div class="field"><label>系统 os_id</label><input class="input" id="g-os" list="dl-os" value="${esc(t.os_id || '')}" placeholder="留空沿用原实例" />
-        <datalist id="dl-os">${osGroups(S.options.os).flatMap((g) => g.items.map((o) => `<option value="${esc(o.id)}">${esc(familyLabel(g.family))} · ${esc(o.name)}</option>`)).join('')}</datalist></div>
-      <div class="field"><label>监测开关</label><label class="check"><input type="checkbox" id="g-enabled" ${g.enabled ? 'checked' : ''} /><span>启用该组的自动替换</span></label></div>
-    </div>
-    <div class="field"><label>开机脚本 user_data（留空则沿用各实例已保存的脚本）</label>
-      <textarea class="textarea" id="g-userdata" placeholder="#cloud-config">${esc(t.user_data || '')}</textarea></div>
-    <div class="modal-foot"><button class="btn" data-act="modal-close">取消</button><button class="btn btn-primary" data-act="group-save" data-id="${esc(g.id || '')}">保存</button></div>`)
+async function openDDNS(id) {
+  try {
+    const [c, cf] = await Promise.all([
+      api('GET', `/api/instances/${encodeURIComponent(id)}/ddns`),
+      api('GET', '/api/cf'),
+    ])
+    S.cf = cf
+    openModalWide(`
+      <h2>DDNS · ${esc(c.label || id)}</h2>
+      <div class="grid-2">
+        <div class="field"><label>Cloudflare 邮箱</label><input class="input" id="c-email" value="${esc(cf.email || '')}" placeholder="Global API Key 模式必填；Token 模式可留空" /></div>
+        <div class="field"><label>API Key / Token</label><input class="input" id="c-key" type="password" value="" placeholder="${cf.configured ? '已配置（******），留空不修改' : 'Global API Key 或 scoped Token（Edit zone DNS 权限）'}" /></div>
+      </div>
+      <div class="field"><label>Zone（域名）</label><input class="input" id="c-zone" list="dl-zone" value="${esc(c.zoneId)}" placeholder="Cloudflare 后台域名页复制 Zone ID，或在下方选择" />
+        <datalist id="dl-zone"><option value="${esc(c.zoneId)}">${esc(c.zoneName || '')}</option></datalist></div>
+      <div class="grid-2">
+        <div class="field"><label>主机名（如 node1）</label><input class="input" id="c-host" value="${esc(c.hostname)}" placeholder="最终记录 node1.你的域名" /></div>
+        <div class="field"><label>TTL（秒，1=Auto）</label><input class="input" id="c-ttl" type="number" value="${esc(c.ttl || 300)}" /></div>
+      </div>
+      <label class="check"><input type="checkbox" id="c-proxied" ${c.proxied ? 'checked' : ''} /><span>橙云代理（Proxied）：流量经 Cloudflare，隐藏源站 IP</span></label>
+      <div class="notice">当前状态：<strong>${esc(c.lastStatus || '未配置')}</strong>${c.lastError ? '<br />' + esc(c.lastError) : ''}${c.lastSyncAt ? '<br />上次同步 ' + new Date(c.lastSyncAt).toLocaleString() : ''}</div>
+      <div class="notice">实例当前 IP：<span class="mono">${esc(ipOf(id)) || '未知'}</span></div>
+      <div class="modal-foot">
+        <button class="btn btn-danger" data-act="ddns-delete" data-id="${esc(id)}">删除配置</button>
+        <button class="btn" data-act="ddns-load-zones">载入 Zone</button>
+        <button class="btn" data-act="ddns-sync" data-id="${esc(id)}">立即同步</button>
+        <button class="btn btn-primary" data-act="ddns-save" data-id="${esc(id)}">保存</button>
+      </div>`)
+    if (cf.configured) loadCFZones()
+  } catch (e) { toast(e.message, true) }
 }
 
-async function submitGroup(id) {
-  const members = [...document.querySelectorAll('.g-member:checked')].map((x) => x.value)
-  if (members.length < 2) { toast('至少选择 2 个账号', true); return }
-  const os = document.getElementById('g-os').value.trim()
+function ipOf(id) {
+  const i = S.instances.find((x) => x.id === id)
+  return i ? (i.mainIp || i.v4) : ''
+}
+
+async function loadCFZones() {
+  const zone = document.getElementById('c-zone')
+  if (!zone) return
+  try {
+    const zones = await api('GET', '/api/cf/zones')
+    const dl = document.getElementById('dl-zone')
+    dl.innerHTML = zones.map((z) => `<option value="${esc(z.id)}">${esc(z.name)}</option>`).join('')
+    zone.value = ''
+    toast(`已载入 ${zones.length} 个 Zone`)
+  } catch (e) { toast(e.message, true) }
+}
+
+async function saveDDNS(id) {
+  const email = document.getElementById('c-email').value.trim()
+  const apiKey = document.getElementById('c-key').value
+  const zoneId = document.getElementById('c-zone').value.trim()
+  const hostname = document.getElementById('c-host').value.trim()
+  if (!zoneId || !hostname) { toast('Zone ID 与主机名必填', true); return }
+  // 先存 Cloudflare 凭证（邮箱/Key 至少一项非空才提交）
+  if (email || apiKey) {
+    try {
+      await api('PUT', '/api/cf', { email, apiKey })
+    } catch (e) { toast(e.message, true); return }
+  }
+  // 再存 DDNS 配置
   const payload = {
-    name: document.getElementById('g-name').value.trim() || '未命名组',
-    keyIds: members,
-    balanceThreshold: Number(document.getElementById('g-threshold').value || 5),
-    enabled: document.getElementById('g-enabled').checked,
-    target: {
-      region: document.getElementById('g-region').value.trim(),
-      plan: document.getElementById('g-plan').value.trim(),
-      os_id: os ? Number(os) : '',
-      label: document.getElementById('g-label').value.trim(),
-      user_data: document.getElementById('g-userdata').value,
-    },
+    enabled: true,
+    zoneId,
+    hostname,
+    ttl: Number(document.getElementById('c-ttl').value || 300),
+    proxied: document.getElementById('c-proxied').checked,
   }
   try {
-    if (id) await api('PATCH', `/api/account-groups/${encodeURIComponent(id)}`, payload)
-    else await api('POST', '/api/account-groups', payload)
-    closeModal(); toast('已保存'); loadAccounts()
+    await api('PUT', `/api/instances/${encodeURIComponent(id)}/ddns`, payload)
+    toast('DDNS 配置已保存')
+    closeModal()
+  } catch (e) { toast(e.message, true) }
+}
+
+// ---------------- 账号组 ----------------
+
+async function openReplacementModal(keyId) {
+  const k = S.keys.find((x) => x.id === keyId)
+  if (!k) return
+  openModal(`
+    <h2>替代 Token · ${esc(k.label)}</h2>
+    <div class="field"><label>替代 Token（迁移目标账号的 API Key）</label><input class="input" id="r-token" type="password" placeholder="${k.hasReplacement ? '已配置（******），留空不修改；填新值则覆盖' : '粘贴替代账号的 API Key'}" /></div>
+    <div class="hint">留空保存 = 清除替代 Token。赠金消耗完、赠金过期或原账号 API 失效（401 / 网络失败）时，其实例会按原配置（地区/套餐/镜像/开机脚本）全部迁移到该 Token 账号，迁移完成后原 Token 自动作废。同一账号重复配置会覆盖。</div>
+    <div class="modal-foot"><button class="btn" data-act="modal-close">取消</button><button class="btn btn-primary" data-act="repl-save" data-id="${esc(keyId)}">保存</button></div>`)
+}
+
+async function saveReplacement(keyId) {
+  const token = document.getElementById('r-token').value
+  try {
+    await api('PUT', `/api/account/tokens/${encodeURIComponent(keyId)}/replacement`, { replacementToken: token })
+    closeModal()
+    toast(token ? '替代 Token 已保存' : '已清除替代 Token')
+    loadAccounts()
   } catch (e) { toast(e.message, true) }
 }
 
@@ -1001,29 +1145,37 @@ document.addEventListener('click', async (e) => {
         await api('DELETE', `/api/instances/${encodeURIComponent(id)}/self-heal`)
         closeModal(); toast('自愈配置已删除'); return
       }
-      case 'group-new': return openGroupModal()
-      case 'group-edit': return openGroupModal(S.accountGroups.find((g) => g.id === id))
-      case 'group-save': return submitGroup(id)
-      case 'group-toggle': {
-        const g = S.accountGroups.find((x) => x.id === id)
-        await api('PATCH', `/api/account-groups/${encodeURIComponent(id)}`, { enabled: !g.enabled })
-        toast(g.enabled ? '已停用' : '已启用'); loadAccounts(); return
-      }
-      case 'group-check': {
-        toast('正在检测账号组…（若触发替换会持续几分钟）')
-        const r = await api('POST', `/api/account-groups/${encodeURIComponent(id)}/check`)
-        toast(`检测完成：${r.group.lastStatus}`)
-        loadAccounts(); return
-      }
-      case 'group-reset': {
-        await api('POST', `/api/account-groups/${encodeURIComponent(id)}/reset`, {})
-        toast('已重置隔离'); loadAccounts(); return
-      }
-      case 'group-delete': {
-        confirmDialog({ title: '删除账号组', danger: true, confirmText: '删除', message: '仅删除该组的自动替换配置，不影响任何账号和实例。' }, async () => {
+      case 'inst-ddns': return openDDNS(id)
+      case 'ddns-load-zones': return loadCFZones()
+      case 'ddns-save': return saveDDNS(id)
+      case 'ddns-sync': {
+        try {
+          const c = await api('POST', `/api/instances/${encodeURIComponent(id)}/ddns/sync`)
+          toast(`同步完成：${c.lastStatus}`)
           closeModal()
-          await api('DELETE', `/api/account-groups/${encodeURIComponent(id)}`)
-          toast('已删除'); loadAccounts()
+        } catch (e) { toast(e.message, true) }
+        return
+      }
+      case 'ddns-delete': {
+        confirmAction(`删除 ${id} 的 DDNS 配置？Vultr 后台的 DNS 记录本身保留。`, async () => {
+          await api('DELETE', `/api/instances/${encodeURIComponent(id)}/ddns`)
+          toast('已删除'); closeModal(); loadInstances()
+        })
+        return
+      }
+      case 'key-promo': return openPromoModal(id)
+      case 'promo-save': return savePromo(id)
+      case 'tg-edit': return openTGModal()
+      case 'tg-modal-save': return saveTGModal()
+      case 'key-repl-open': return openReplacementModal(id)
+      case 'repl-save': return saveReplacement(id)
+      case 'key-replace-now': {
+        confirmDialog({ title: '立即迁移', danger: true, confirmText: '迁移', message: '确认原账号已不可用？将立即把其实例全部迁移到替代 Token 账号，完成后原 Token 自动作废。' }, async () => {
+          try {
+            const r = await api('POST', `/api/account/tokens/${encodeURIComponent(id)}/replace`)
+            toast(r.reason || '已开始迁移')
+            loadAccounts()
+          } catch (e) { toast(e.message, true) }
         }); return
       }
       case 'events-refresh': return loadEvents()

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -166,6 +167,28 @@ type Key struct {
 	Enc       Blob   `json:"enc"`
 	Tail      string `json:"tail"`
 	CreatedAt int64  `json:"createdAt"`
+	// PromoExpireAt 是赠金过期时间（UnixMilli，0 = 未设置）。
+	// Vultr API 不返回赠金过期日，面板侧手动登记（试用赠金 30 天 / 匹配赠金 12 个月）。
+	PromoExpireAt int64 `json:"promoExpireAt"`
+	// PromoTotal 是赠金总额（如试用赠金 $100）；配合 PromoSpent 估算剩余赠金。
+	// Vultr API 不返回赠金余额，只能按实例月费自估。
+	PromoTotal float64 `json:"promoTotal"`
+	// PromoSpent 是面板自估的已消耗赠金（按实例月费 × 时长累计）。
+	PromoSpent float64 `json:"promoSpent"`
+	// LastAccrueAt 是上次折算时间（每 1 小时折算一次预估消耗）。
+	LastAccrueAt int64 `json:"lastAccrueAt"`
+	// 告警节流：同一账号同一类告警每天最多发一次，避免监测循环每分钟刷屏。
+	LastCreditAlertAt int64 `json:"lastCreditAlertAt"`
+	LastExpireAlertAt int64 `json:"lastExpireAlertAt"`
+	LastPromoAlertAt  int64 `json:"lastPromoAlertAt"`
+	// ReplacementEnc 是替代 Token（密文）：原账号不可用时实例全部迁移到该 Token 账号。
+	ReplacementEnc Blob `json:"replacementEnc"`
+	// Invalidated 表示原 Token 已作废（迁移完成后加密清空，绝不再用）。
+	Invalidated   bool  `json:"invalidated"`
+	InvalidatedAt int64 `json:"invalidatedAt"`
+	// PendingReplace：账号不可用但还没配替代 Token——实例配置已保存在本地缓存，
+	// 之后配置替代 Token 即自动触发迁移。
+	PendingReplace bool `json:"pendingReplace"`
 }
 
 type Instance struct {
@@ -267,17 +290,44 @@ type SelfHealConfig struct {
 	RebuildDay    string `json:"rebuildDay"`
 }
 
-// Quarantine 记录账号组内被隔离（已替换）的故障账号。
-type AccountGroup struct {
-	ID               string           `json:"id"`
-	Name             string           `json:"name"`
-	KeyIDs           []string         `json:"keyIds"`
-	Enabled          bool             `json:"enabled"`
-	BalanceThreshold float64          `json:"balanceThreshold"`
-	Target           map[string]any   `json:"target"`
-	Quarantined      map[string]int64 `json:"quarantined"`
-	LastCheckAt      int64            `json:"lastCheckAt"`
-	LastStatus       string           `json:"lastStatus"`
+// DDNSConfig 是单实例的 DDNS 配置：Cloudflare DNS 的 A 记录跟随实例 IP。
+// 重建 / 账号组替换换 IP 后自动同步；监测循环周期性兜底同步。
+type DDNSConfig struct {
+	InstanceID string `json:"instanceId"`
+	Enabled    bool   `json:"enabled"`
+	ZoneID     string `json:"zoneId"`
+	ZoneName   string `json:"zoneName"`
+	Hostname   string `json:"hostname"`
+	TTL        int    `json:"ttl"`
+	Proxied    bool   `json:"proxied"` // 橙云代理
+
+	LastSyncAt int64  `json:"lastSyncAt"`
+	LastStatus string `json:"lastStatus"`
+	LastError  string `json:"lastError"`
+}
+
+// CFConfig 是 Cloudflare 全局凭证（Global API Key 或 scoped Token，加密落盘）。
+// Cloudflare 的鉴权二选一：邮箱 + Global API Key，或直接填 Token（Bearer）。
+type CFConfig struct {
+	Email string `json:"email"`
+	Enc   Blob   `json:"enc"` // API Key / Token（AES-256-GCM）
+	// Configured 表示已配置过 Key（公开视图用，Key 本身不回显）。
+	Configured bool `json:"configured,omitempty"`
+}
+
+// TGConfig 是 Telegram 通知配置（Bot Token 加密落盘，绝不回显）。
+type TGConfig struct {
+	Enc            Blob    `json:"enc"`
+	ChatID         string  `json:"chatId"`
+	LowCredit      float64 `json:"lowCredit"`
+	ExpireWarnDays int     `json:"expireWarnDays"`
+	// PromoRemainPercent：预估赠金剩余低于总额此百分比时告警（默认 10%）。
+	PromoRemainPercent float64 `json:"promoRemainPercent"`
+	// PromoRunwayDays：按当前消耗速度赠金还能撑的天数低于此值时告警（默认 5 天）。
+	PromoRunwayDays int  `json:"promoRunwayDays"`
+	Enabled         bool `json:"enabled"`
+	// Configured 表示已配置过 Bot Token（公开视图用，Token 本身不回显）。
+	Configured bool `json:"configured,omitempty"`
 }
 
 type Event struct {
@@ -289,49 +339,56 @@ type Event struct {
 }
 
 type State struct {
-	Version       int                        `json:"version"`
-	Groups        []Group                    `json:"groups"`
-	Users         []User                     `json:"users"`
-	Keys          []Key                      `json:"keys"`
-	Caches        map[string]*InstanceCache  `json:"caches"`
-	Options       *Options                   `json:"options"`
-	Scripts       map[string]string          `json:"scripts"`
-	Passwords     map[string]Blob            `json:"passwords"`
-	SelfHeal      map[string]*SelfHealConfig `json:"selfHeal"`
-	AccountGroups []AccountGroup             `json:"accountGroups"`
-	Events        []Event                    `json:"events"`
+	Version   int                        `json:"version"`
+	Groups    []Group                    `json:"groups"`
+	Users     []User                     `json:"users"`
+	Keys      []Key                      `json:"keys"`
+	Caches    map[string]*InstanceCache  `json:"caches"`
+	Options   *Options                   `json:"options"`
+	Scripts   map[string]string          `json:"scripts"`
+	Passwords map[string]Blob            `json:"passwords"`
+	SelfHeal  map[string]*SelfHealConfig `json:"selfHeal"`
+	DDNS      map[string]*DDNSConfig     `json:"ddns"`
+	TG        *TGConfig                  `json:"tg"`
+	CF        *CFConfig                  `json:"cf"`
+	Events    []Event                    `json:"events"`
 }
 
 // v1 是 Node 版的 state.json 顶层字段（用于迁移）。
 type v1State struct {
-	Version       int                        `json:"version"`
-	Groups        []Group                    `json:"groups"`
-	Users         []User                     `json:"users"`
-	Keys          []Key                      `json:"keys"`
-	Cache         map[string]*InstanceCache  `json:"cache"`
-	Caches        map[string]*InstanceCache  `json:"caches"`
-	Options       *Options                   `json:"options"`
-	Scripts       map[string]string          `json:"scripts"`
-	Passwords     map[string]Blob            `json:"passwords"`
-	SelfHeal      map[string]*SelfHealConfig `json:"selfHeal"`
-	AccountGroups []AccountGroup             `json:"accountGroups"`
-	Events        []Event                    `json:"events"`
+	Version   int                        `json:"version"`
+	Groups    []Group                    `json:"groups"`
+	Users     []User                     `json:"users"`
+	Keys      []Key                      `json:"keys"`
+	Cache     map[string]*InstanceCache  `json:"cache"`
+	Caches    map[string]*InstanceCache  `json:"caches"`
+	Options   *Options                   `json:"options"`
+	Scripts   map[string]string          `json:"scripts"`
+	Passwords map[string]Blob            `json:"passwords"`
+	SelfHeal  map[string]*SelfHealConfig `json:"selfHeal"`
+	DDNS      map[string]*DDNSConfig     `json:"ddns"`
+	TG        *TGConfig                  `json:"tg"`
+	CF        *CFConfig                  `json:"cf"`
+	Events    []Event                    `json:"events"`
 }
 
 func emptyState() *State {
 	groups := make([]Group, len(builtinGroups))
 	copy(groups, builtinGroups)
 	return &State{
-		Version:       2,
-		Groups:        groups,
-		Users:         []User{},
-		Keys:          []Key{},
-		Caches:        map[string]*InstanceCache{},
-		Scripts:       map[string]string{},
-		Passwords:     map[string]Blob{},
-		SelfHeal:      map[string]*SelfHealConfig{},
-		AccountGroups: []AccountGroup{},
-		Events:        []Event{},
+		Version:   2,
+		Groups:    groups,
+		Users:     []User{},
+		Keys:      []Key{},
+		Caches:    map[string]*InstanceCache{},
+		Scripts:   map[string]string{},
+		Passwords: map[string]Blob{},
+		SelfHeal:  map[string]*SelfHealConfig{},
+		DDNS:      map[string]*DDNSConfig{},
+		TG:        &TGConfig{LowCredit: 10, ExpireWarnDays: 3, PromoRemainPercent: 10, PromoRunwayDays: 5},
+		CF:        &CFConfig{},
+
+		Events: []Event{},
 	}
 }
 
@@ -371,10 +428,6 @@ func migrateV1(raw []byte) (*State, error) {
 	s.SelfHeal = old.SelfHeal
 	if s.SelfHeal == nil {
 		s.SelfHeal = map[string]*SelfHealConfig{}
-	}
-	s.AccountGroups = old.AccountGroups
-	if s.AccountGroups == nil {
-		s.AccountGroups = []AccountGroup{}
 	}
 	s.Events = old.Events
 	if s.Events == nil {
@@ -474,14 +527,20 @@ func Open(statePath, secretPath, envSecret string) (*Store, error) {
 			if st.SelfHeal == nil {
 				st.SelfHeal = map[string]*SelfHealConfig{}
 			}
+			if st.DDNS == nil {
+				st.DDNS = map[string]*DDNSConfig{}
+			}
+			if st.TG == nil {
+				st.TG = &TGConfig{LowCredit: 10, ExpireWarnDays: 3, PromoRemainPercent: 10, PromoRunwayDays: 5}
+			}
+			if st.CF == nil {
+				st.CF = &CFConfig{}
+			}
 			if st.Users == nil {
 				st.Users = []User{}
 			}
 			if st.Keys == nil {
 				st.Keys = []Key{}
-			}
-			if st.AccountGroups == nil {
-				st.AccountGroups = []AccountGroup{}
 			}
 			if st.Events == nil {
 				st.Events = []Event{}
@@ -766,7 +825,7 @@ func (s *Store) ListKeys(ownerID string) []Key {
 	return out
 }
 
-func (s *Store) AddKey(ownerID, label, apiKey string) (map[string]any, error) {
+func (s *Store) AddKey(ownerID, label, apiKey string, promoExpireAt int64, promoTotal float64) (map[string]any, error) {
 	apiKey = trimSpace(apiKey)
 	if apiKey == "" {
 		return nil, errors.New("API Key 不能为空")
@@ -787,11 +846,88 @@ func (s *Store) AddKey(ownerID, label, apiKey string) (map[string]any, error) {
 	} else {
 		k.Tail = apiKey
 	}
+	k.PromoExpireAt = promoExpireAt
+	k.PromoTotal = promoTotal
 	s.state.Keys = append(s.state.Keys, k)
 	if err := s.saveLocked(); err != nil {
 		return nil, err
 	}
-	return map[string]any{"id": k.ID, "label": k.Label, "tail": k.Tail, "ownerId": k.OwnerID}, nil
+	return s.publicKeyLocked(&k), nil
+}
+
+// publicKeyLocked 返回 Key 的公开投影（不含加密密文）。
+func (s *Store) publicKeyLocked(k *Key) map[string]any {
+	return map[string]any{
+		"id": k.ID, "label": k.Label, "tail": k.Tail,
+		"ownerId": k.OwnerID, "createdAt": k.CreatedAt,
+		"promoExpireAt": k.PromoExpireAt,
+		"promoTotal":    k.PromoTotal, "promoSpent": k.PromoSpent,
+		"hasReplacement": k.ReplacementEnc.IV != "",
+		"invalidated":    k.Invalidated,
+		"invalidatedAt":  k.InvalidatedAt,
+		"pendingReplace": k.PendingReplace,
+	}
+}
+
+// UpdateKey 更新账号的名称 / 赠金过期时间 / 赠金总额。
+func (s *Store) UpdateKey(keyID string, data map[string]any) (map[string]any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.state.Keys {
+		if s.state.Keys[i].ID != keyID {
+			continue
+		}
+		k := &s.state.Keys[i]
+		if v, ok := data["label"].(string); ok && v != "" {
+			k.Label = v
+		}
+		if v, ok := data["promoExpireAt"]; ok {
+			switch n := v.(type) {
+			case float64:
+				k.PromoExpireAt = int64(n)
+			case string:
+				if ms, err := strconv.ParseInt(n, 10, 64); err == nil {
+					k.PromoExpireAt = ms
+				}
+			}
+		}
+		if v, ok := data["promoTotal"]; ok {
+			switch n := v.(type) {
+			case float64:
+				k.PromoTotal = n
+			case string:
+				if f, err := strconv.ParseFloat(n, 64); err == nil {
+					k.PromoTotal = f
+				}
+			}
+		}
+		if err := s.saveLocked(); err != nil {
+			return nil, err
+		}
+		return s.publicKeyLocked(k), nil
+	}
+	return nil, errors.New("账号不存在")
+}
+
+// PatchKeyPromo 更新赠金自估消耗与折算时间（监测循环每小时折算一次）。
+// 返回更新后的预估剩余赠金（PromoTotal - PromoSpent）。
+func (s *Store) PatchKeyPromo(keyID string, spent float64, lastAccrueAt int64) float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.state.Keys {
+		if s.state.Keys[i].ID != keyID {
+			continue
+		}
+		s.state.Keys[i].PromoSpent += spent
+		s.state.Keys[i].LastAccrueAt = lastAccrueAt
+		_ = s.saveLocked()
+		remaining := s.state.Keys[i].PromoTotal - s.state.Keys[i].PromoSpent
+		if remaining < 0 {
+			remaining = 0
+		}
+		return remaining
+	}
+	return -1
 }
 
 // KeyToken 解密出 API Key 明文（仅在内存中使用，绝不落盘/进日志）。
@@ -1173,178 +1309,393 @@ func (s *Store) MoveSelfHeal(oldID, newID string) {
 	}
 }
 
-// ---------- 账号组（故障替换）----------
+// ---------- DDNS（按实例）----------
 
-func (s *Store) ListAccountGroups() []AccountGroup {
+var ddnsDefaults = DDNSConfig{TTL: 300}
+
+func fillDDNSDefaults(c *DDNSConfig) {
+	if c.TTL == 0 {
+		c.TTL = 300
+	}
+}
+
+func (s *Store) GetDDNS(id string) *DDNSConfig {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := make([]AccountGroup, len(s.state.AccountGroups))
-	copy(out, s.state.AccountGroups)
+	c := s.state.DDNS[id]
+	if c == nil {
+		return nil
+	}
+	out := *c
+	if out.InstanceID == "" {
+		out.InstanceID = id
+	}
+	fillDDNSDefaults(&out)
+	return &out
+}
+
+func (s *Store) ListDDNS() []*DDNSConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]*DDNSConfig, 0, len(s.state.DDNS))
+	for id, c := range s.state.DDNS {
+		cp := *c
+		if cp.InstanceID == "" {
+			cp.InstanceID = id
+		}
+		fillDDNSDefaults(&cp)
+		out = append(out, &cp)
+	}
 	return out
 }
 
-func (s *Store) GetAccountGroup(id string) *AccountGroup {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for i := range s.state.AccountGroups {
-		if s.state.AccountGroups[i].ID == id {
-			return &s.state.AccountGroups[i]
-		}
-	}
-	return nil
-}
-
-func (s *Store) CreateAccountGroup(data map[string]any) (*AccountGroup, error) {
+func (s *Store) SetDDNS(id string, cfg map[string]any) (*DDNSConfig, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	g := AccountGroup{
-		ID:               newID(),
-		Name:             "未命名组",
-		Enabled:          true,
-		BalanceThreshold: 5,
-		Target:           map[string]any{},
-		Quarantined:      map[string]int64{},
-		LastStatus:       "未检测",
+	cur := s.state.DDNS[id]
+	if cur == nil {
+		cur = &DDNSConfig{TTL: 300}
+		s.state.DDNS[id] = cur
 	}
-	if v, ok := data["name"].(string); ok && v != "" {
-		g.Name = v
+	if v, ok := cfg["enabled"].(bool); ok {
+		cur.Enabled = v
 	}
-	if v, ok := data["keyIds"].([]any); ok {
-		g.KeyIDs = make([]string, 0, len(v))
-		for _, kid := range v {
-			if ks, ok := kid.(string); ok {
-				g.KeyIDs = append(g.KeyIDs, ks)
-			}
-		}
+	if v, ok := cfg["zoneId"].(string); ok {
+		cur.ZoneID = v
 	}
-	if v, ok := data["enabled"].(bool); ok {
-		g.Enabled = v
+	if v, ok := cfg["zoneName"].(string); ok {
+		cur.ZoneName = v
 	}
-	if v, ok := data["balanceThreshold"].(float64); ok {
-		g.BalanceThreshold = v
+	if v, ok := cfg["hostname"].(string); ok {
+		cur.Hostname = v
 	}
-	if v, ok := data["target"].(map[string]any); ok {
-		g.Target = v
+	if v, ok := cfg["ttl"].(float64); ok && v > 0 {
+		cur.TTL = int(v)
 	}
-	s.state.AccountGroups = append(s.state.AccountGroups, g)
+	if v, ok := cfg["proxied"].(bool); ok {
+		cur.Proxied = v
+	}
 	if err := s.saveLocked(); err != nil {
 		return nil, err
 	}
-	out := g
+	out := *cur
+	if out.InstanceID == "" {
+		out.InstanceID = id
+	}
 	return &out, nil
 }
 
-func (s *Store) UpdateAccountGroup(id string, data map[string]any) (*AccountGroup, error) {
+// PatchDDNS 更新 DDNS 运行时状态（同步结果）。
+func (s *Store) PatchDDNS(id string, patch map[string]any, persist bool) *DDNSConfig {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range s.state.AccountGroups {
-		if s.state.AccountGroups[i].ID != id {
+	if s.state.DDNS[id] == nil {
+		s.state.DDNS[id] = &DDNSConfig{TTL: 300}
+	}
+	c := s.state.DDNS[id]
+	if v, ok := patch["lastSyncAt"].(float64); ok {
+		c.LastSyncAt = int64(v)
+	}
+	if v, ok := patch["lastStatus"].(string); ok {
+		c.LastStatus = v
+	}
+	if v, ok := patch["lastError"].(string); ok {
+		c.LastError = v
+	}
+	if v, ok := patch["enabled"].(bool); ok {
+		c.Enabled = v
+	}
+	if persist {
+		_ = s.saveLocked()
+	}
+	out := *c
+	if out.InstanceID == "" {
+		out.InstanceID = id
+	}
+	return &out
+}
+
+func (s *Store) DeleteDDNS(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.state.DDNS, id)
+	_ = s.saveLocked()
+}
+
+func (s *Store) MoveDDNS(oldID, newID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c, ok := s.state.DDNS[oldID]; ok {
+		s.state.DDNS[newID] = c
+		delete(s.state.DDNS, oldID)
+		_ = s.saveLocked()
+	}
+}
+
+// ---------- Cloudflare（全局凭证）----------
+
+// PublicCF 返回不含 API Key 的 Cloudflare 配置视图。
+func (s *Store) PublicCF() *CFConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.state.CF == nil {
+		return &CFConfig{}
+	}
+	out := *s.state.CF
+	out.Enc = Blob{}
+	out.Configured = s.state.CF.Enc.IV != ""
+	return &out
+}
+
+// SetCF 更新 Cloudflare 凭证；apiKey 留空 = 保留原 Key。
+func (s *Store) SetCF(cfg map[string]any) (*CFConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur := s.state.CF
+	if cur == nil {
+		cur = &CFConfig{}
+		s.state.CF = cur
+	}
+	if v, ok := cfg["email"].(string); ok {
+		cur.Email = v
+	}
+	if v, ok := cfg["apiKey"].(string); ok && v != "" {
+		cur.Enc = encrypt(v, s.encKey)
+	}
+	if err := s.saveLocked(); err != nil {
+		return nil, err
+	}
+	out := *cur
+	out.Configured = cur.Enc.IV != ""
+	out.Enc = Blob{}
+	return &out, nil
+}
+
+// CFKey 解密 Cloudflare API Key / Token（仅在内存中使用）。
+func (s *Store) CFKey() (string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.state.CF == nil || s.state.CF.Enc.IV == "" {
+		return "", errors.New("未配置 Cloudflare API Key")
+	}
+	return decrypt(s.state.CF.Enc, s.encKey)
+}
+
+// ---------- Telegram 通知（全局单例）----------
+
+// PublicTG 返回不含 Bot Token 的通知配置视图。
+func (s *Store) PublicTG() *TGConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.state.TG == nil {
+		return &TGConfig{LowCredit: 10, ExpireWarnDays: 3, PromoRemainPercent: 10, PromoRunwayDays: 5}
+	}
+	out := *s.state.TG
+	out.Configured = s.state.TG.Enc.IV != ""
+	out.Enc = Blob{}
+	return &out
+}
+
+// SetTG 更新通知配置；botToken 留空 = 保留原 Token（只改其他字段）。
+func (s *Store) SetTG(cfg map[string]any) (*TGConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur := s.state.TG
+	if cur == nil {
+		cur = &TGConfig{LowCredit: 10, ExpireWarnDays: 3, PromoRemainPercent: 10, PromoRunwayDays: 5}
+		s.state.TG = cur
+	}
+	if v, ok := cfg["chatId"].(string); ok {
+		cur.ChatID = v
+	}
+	if v, ok := cfg["enabled"].(bool); ok {
+		cur.Enabled = v
+	}
+	if v, ok := cfg["lowCredit"].(float64); ok && v >= 0 {
+		cur.LowCredit = v
+	}
+	if v, ok := cfg["expireWarnDays"].(float64); ok {
+		n := int(v)
+		if n < 1 {
+			n = 1
+		}
+		if n > 30 {
+			n = 30
+		}
+		cur.ExpireWarnDays = n
+	}
+	if v, ok := cfg["promoRemainPercent"].(float64); ok && v > 0 {
+		if v > 100 {
+			v = 100
+		}
+		cur.PromoRemainPercent = v
+	}
+	if v, ok := cfg["promoRunwayDays"].(float64); ok {
+		n := int(v)
+		if n < 1 {
+			n = 1
+		}
+		if n > 90 {
+			n = 90
+		}
+		cur.PromoRunwayDays = n
+	}
+	if v, ok := cfg["botToken"].(string); ok && v != "" {
+		cur.Enc = encrypt(v, s.encKey)
+	}
+	if err := s.saveLocked(); err != nil {
+		return nil, err
+	}
+	out := *cur
+	out.Configured = cur.Enc.IV != ""
+	out.Enc = Blob{}
+	return &out, nil
+}
+
+// TGToken 解密 Bot Token（仅在内存中使用）。
+func (s *Store) TGToken() (string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.state.TG == nil || s.state.TG.Enc.IV == "" {
+		return "", errors.New("未配置 Telegram Bot Token")
+	}
+	return decrypt(s.state.TG.Enc, s.encKey)
+}
+
+// PatchKeyAlert 更新账号的告警节流时间戳（creditTick 专用，锁内读改写）。
+func (s *Store) PatchKeyAlert(keyID, field string, at int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.state.Keys {
+		if s.state.Keys[i].ID != keyID {
 			continue
 		}
-		g := &s.state.AccountGroups[i]
-		for _, k := range []string{"name", "keyIds", "enabled", "balanceThreshold", "target"} {
-			if v, ok := data[k]; ok {
-				switch k {
-				case "name":
-					if vs, ok := v.(string); ok {
-						g.Name = vs
-					}
-				case "keyIds":
-					if vs, ok := v.([]any); ok {
-						g.KeyIDs = g.KeyIDs[:0]
-						for _, kid := range vs {
-							if ks, ok := kid.(string); ok {
-								g.KeyIDs = append(g.KeyIDs, ks)
-							}
-						}
-					}
-				case "enabled":
-					if vs, ok := v.(bool); ok {
-						g.Enabled = vs
-					}
-				case "balanceThreshold":
-					if vs, ok := v.(float64); ok {
-						g.BalanceThreshold = vs
-					}
-				case "target":
-					if vs, ok := v.(map[string]any); ok {
-						g.Target = vs
-					}
-				}
-			}
+		switch field {
+		case "lastCreditAlertAt":
+			s.state.Keys[i].LastCreditAlertAt = at
+		case "lastExpireAlertAt":
+			s.state.Keys[i].LastExpireAlertAt = at
+		case "lastPromoAlertAt":
+			s.state.Keys[i].LastPromoAlertAt = at
 		}
+		_ = s.saveLocked()
+		return
+	}
+}
+
+// ---------- 账号替换（替代 Token）----------
+
+// SetKeyReplacement 为账号配置替代 Token（加密落盘）。token 留空 = 清除。
+func (s *Store) SetKeyReplacement(keyID, token string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.state.Keys {
+		if s.state.Keys[i].ID != keyID {
+			continue
+		}
+		k := &s.state.Keys[i]
+		if token == "" {
+			k.ReplacementEnc = Blob{}
+		} else {
+			k.ReplacementEnc = encrypt(token, s.encKey)
+		}
+		k.PendingReplace = false
+		return s.saveLocked()
+	}
+	return errors.New("账号不存在")
+}
+
+// SetKeyPendingReplace 设置/清除挂起迁移标记（账号不可用但暂无替代 Token）。
+func (s *Store) SetKeyPendingReplace(keyID string, pending bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.state.Keys {
+		if s.state.Keys[i].ID != keyID {
+			continue
+		}
+		s.state.Keys[i].PendingReplace = pending
+		return s.saveLocked()
+	}
+	return errors.New("账号不存在")
+}
+
+// GetKeyReplacement 解密替代 Token（仅在内存中使用）。
+func (s *Store) GetKeyReplacement(keyID string) (string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, k := range s.state.Keys {
+		if k.ID == keyID {
+			if k.ReplacementEnc.IV == "" {
+				return "", errors.New("该账号未配置替代 Token")
+			}
+			return decrypt(k.ReplacementEnc, s.encKey)
+		}
+	}
+	return "", errors.New("账号不存在")
+}
+
+// AdoptReplacementAsKey 把替代 Token 提升为正式 Key（迁移完成后调用）：
+// 新实例由此账号管理，实例列表/健康检测都能覆盖到。返回新 Key 的公开投影。
+func (s *Store) AdoptReplacementAsKey(keyID string) (map[string]any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.state.Keys {
+		if s.state.Keys[i].ID != keyID {
+			continue
+		}
+		k := &s.state.Keys[i]
+		if k.ReplacementEnc.IV == "" {
+			return nil, errors.New("该账号未配置替代 Token")
+		}
+		token, err := decrypt(k.ReplacementEnc, s.encKey)
+		if err != nil {
+			return nil, err
+		}
+		label := k.Label
+		if label == "" {
+			label = "****" + k.Tail
+		}
+		if !strings.Contains(label, "替代") {
+			label += "（替代）"
+		}
+		nk := Key{
+			ID: newID(), OwnerID: k.OwnerID, Label: label,
+			Enc:       encrypt(token, s.encKey),
+			CreatedAt: time.Now().UnixMilli(),
+		}
+		if len(token) >= 4 {
+			nk.Tail = token[len(token)-4:]
+		} else {
+			nk.Tail = token
+		}
+		s.state.Keys = append(s.state.Keys, nk)
 		if err := s.saveLocked(); err != nil {
 			return nil, err
 		}
-		out := *g
-		return &out, nil
+		return s.publicKeyLocked(&nk), nil
 	}
-	return nil, errors.New("账号组不存在")
+	return nil, errors.New("账号不存在")
 }
 
-// PatchAccountGroup 在锁内读-改-写账号组（监测循环等路径禁止拿
-// GetAccountGroup 指针在锁外修改再 Save，那会与 HTTP handler 并发竞争）。
-// patch 支持：lastCheckAt(float64)、lastStatus(string)、quarantineAdd(map[string]int64 合并)。
-func (s *Store) PatchAccountGroup(id string, patch map[string]any) error {
+// InvalidateKey 作废账号：清空主 Token 与替代 Token 密文，标记作废时间。
+func (s *Store) InvalidateKey(keyID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range s.state.AccountGroups {
-		if s.state.AccountGroups[i].ID != id {
+	for i := range s.state.Keys {
+		if s.state.Keys[i].ID != keyID {
 			continue
 		}
-		g := &s.state.AccountGroups[i]
-		if v, ok := patch["lastCheckAt"].(float64); ok {
-			g.LastCheckAt = int64(v)
-		}
-		if v, ok := patch["lastStatus"].(string); ok {
-			g.LastStatus = v
-		}
-		if add, ok := patch["quarantineAdd"].(map[string]int64); ok && len(add) > 0 {
-			if g.Quarantined == nil {
-				g.Quarantined = map[string]int64{}
-			}
-			for kid, at := range add {
-				g.Quarantined[kid] = at
-			}
-		}
-		return s.saveLocked()
+		k := &s.state.Keys[i]
+		k.Enc = Blob{}
+		k.ReplacementEnc = Blob{}
+		k.Invalidated = true
+		k.InvalidatedAt = time.Now().UnixMilli()
+		k.PendingReplace = false
+		// 清空该账号的实例缓存：实例已迁走，留着会让实例列表继续显示旧账号下的机
+		delete(s.state.Caches, keyID)
+		_ = s.saveLocked()
+		return
 	}
-	return errors.New("账号组不存在")
-}
-
-func (s *Store) DeleteAccountGroup(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	i := -1
-	for j := range s.state.AccountGroups {
-		if s.state.AccountGroups[j].ID == id {
-			i = j
-			break
-		}
-	}
-	if i < 0 {
-		return errors.New("账号组不存在")
-	}
-	s.state.AccountGroups = append(s.state.AccountGroups[:i], s.state.AccountGroups[i+1:]...)
-	return s.saveLocked()
-}
-
-func (s *Store) ResetQuarantine(id, keyID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := range s.state.AccountGroups {
-		if s.state.AccountGroups[i].ID != id {
-			continue
-		}
-		g := &s.state.AccountGroups[i]
-		if keyID != "" {
-			delete(g.Quarantined, keyID)
-		} else {
-			g.Quarantined = map[string]int64{}
-		}
-		return s.saveLocked()
-	}
-	return errors.New("账号组不存在")
 }
 
 // ---------- 事件日志 ----------

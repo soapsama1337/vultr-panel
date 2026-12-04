@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"vultr-panel/internal/cf"
 	"vultr-panel/internal/monitor"
 	"vultr-panel/internal/probe"
 	"vultr-panel/internal/store"
@@ -59,22 +60,22 @@ func New(cfg Config, st *store.Store) (*Server, error) {
 	if selfHealProbe == "" {
 		selfHealProbe = probe.DefaultBlockCheckAPI
 	}
-	s.tasks = task.NewManager(task.Deps{
-		Store:     st,
-		NewClient: s.newClient,
-		SSHPort:   cfg.SSHPort,
-	})
 	s.monitor = monitor.New(monitor.Deps{
 		Store:             st,
 		NewClient:         s.newClient,
 		GetInstance:       s.getInstanceLive,
 		ListInstancesLive: s.listInstancesLive,
 		RebuildInstance:   s.rebuildInstance,
-		CreateOnAccount:   s.createOnAccount,
-		WaitTask: func(taskID string) (*task.Task, error) {
-			return s.tasks.WaitDone(taskID, 12*time.Minute)
-		},
+
 		SelfHealProbe: selfHealProbe,
+		MonthlyBurn:   s.monthlyBurn,
+		APIBase:       s.cfg.APIBase,
+	})
+	s.tasks = task.NewManager(task.Deps{
+		Store:     st,
+		NewClient: s.newClient,
+		SSHPort:   cfg.SSHPort,
+		SyncDDNS:  s.monitor.SyncDDNSFor,
 	})
 	return s, nil
 }
@@ -87,7 +88,9 @@ func (s *Server) StartMonitor(tickMs int) {
 func (s *Server) newClient(keyID string) *vultr.Client {
 	token, err := s.store.KeyToken(keyID)
 	if err != nil {
-		return &vultr.Client{Token: "", BaseURL: s.cfg.APIBase}
+		// 账号已作废 / Key 不存在：返回带默认 http.Client 的空 Token 客户端，
+		// 请求会 401 失败而不是 nil 指针崩溃
+		return vultr.New("", s.cfg.APIBase)
 	}
 	return vultr.New(token, s.cfg.APIBase)
 }
@@ -374,6 +377,28 @@ func (s *Server) loadOptions(force bool) (*store.Options, error) {
 	return out, nil
 }
 
+// monthlyBurn 估算账号当前实例的预估月费（赠金消耗自估用）。
+// 只用缓存实例 + 已缓存的套餐价格，不额外打 API。
+func (s *Server) monthlyBurn(keyID string) float64 {
+	cache := s.store.GetCache(keyID)
+	if cache == nil {
+		return 0
+	}
+	opts, err := s.loadOptions(false)
+	if err != nil || opts == nil {
+		return 0
+	}
+	price := make(map[string]float64, len(opts.Plans))
+	for _, p := range opts.Plans {
+		price[p.ID] = p.Price
+	}
+	total := 0.0
+	for _, inst := range cache.Instances {
+		total += price[inst.Plan]
+	}
+	return total
+}
+
 func str(v any) string {
 	if s, ok := v.(string); ok {
 		return s
@@ -403,6 +428,9 @@ func (s *Server) Router() http.Handler {
 	mux.HandleFunc("GET /api/account/tokens", s.auth("", s.handleListKeys))
 	mux.HandleFunc("POST /api/account/tokens", s.auth("", s.handleAddKey))
 	mux.HandleFunc("DELETE /api/account/tokens/{keyId}", s.auth("", s.handleDeleteKey))
+	mux.HandleFunc("PATCH /api/account/tokens/{keyId}", s.auth("", s.handleUpdateKey))
+	mux.HandleFunc("PUT /api/account/tokens/{keyId}/replacement", s.auth("create", s.handleSetReplacement))
+	mux.HandleFunc("POST /api/account/tokens/{keyId}/replace", s.auth("create", s.handleReplaceNow))
 	mux.HandleFunc("GET /api/account/health", s.auth("", s.handleAccountHealth))
 	mux.HandleFunc("POST /api/account/tokens/{keyId}/check", s.auth("", s.handleCheckKey))
 	mux.HandleFunc("GET /api/account/options", s.auth("", s.handleOptions))
@@ -433,13 +461,22 @@ func (s *Server) Router() http.Handler {
 	mux.HandleFunc("DELETE /api/instances/{id}/self-heal", s.auth("create", s.handleDeleteSelfHeal))
 	mux.HandleFunc("POST /api/instances/{id}/self-heal/check", s.auth("create", s.handleCheckSelfHeal))
 
+	// ---- DDNS ----
+	mux.HandleFunc("GET /api/instances/{id}/ddns", s.auth("view", s.handleGetDDNS))
+	mux.HandleFunc("PUT /api/instances/{id}/ddns", s.auth("create", s.handlePutDDNS))
+	mux.HandleFunc("DELETE /api/instances/{id}/ddns", s.auth("create", s.handleDeleteDDNS))
+	mux.HandleFunc("POST /api/instances/{id}/ddns/sync", s.auth("create", s.handleSyncDDNS))
+
+	// ---- Telegram 通知 ----
+	mux.HandleFunc("GET /api/tg", s.auth("admin", s.handleGetTG))
+	mux.HandleFunc("PUT /api/tg", s.auth("admin", s.handlePutTG))
+
+	// ---- Cloudflare（DDNS 凭证）----
+	mux.HandleFunc("GET /api/cf", s.auth("", s.handleGetCF))
+	mux.HandleFunc("PUT /api/cf", s.auth("", s.handlePutCF))
+	mux.HandleFunc("GET /api/cf/zones", s.auth("", s.handleCFZones))
+
 	// ---- 账号组 ----
-	mux.HandleFunc("GET /api/account-groups", s.auth("view", s.handleListGroups))
-	mux.HandleFunc("POST /api/account-groups", s.auth("create", s.handleCreateGroup))
-	mux.HandleFunc("PATCH /api/account-groups/{id}", s.auth("create", s.handleUpdateGroup))
-	mux.HandleFunc("DELETE /api/account-groups/{id}", s.auth("create", s.handleDeleteGroup))
-	mux.HandleFunc("POST /api/account-groups/{id}/check", s.auth("create", s.handleCheckGroup))
-	mux.HandleFunc("POST /api/account-groups/{id}/reset", s.auth("create", s.handleResetQuarantine))
 
 	// ---- 事件 / 用户 / 权限组 ----
 	mux.HandleFunc("GET /api/events", s.auth("view", s.handleEvents))
@@ -518,6 +555,11 @@ func (s *Server) handleListKeys(w http.ResponseWriter, r *http.Request) {
 		out = append(out, map[string]any{
 			"id": k.ID, "ownerId": k.OwnerID, "label": k.Label,
 			"tail": k.Tail, "createdAt": k.CreatedAt,
+			"promoExpireAt": k.PromoExpireAt,
+			"promoTotal":    k.PromoTotal, "promoSpent": k.PromoSpent,
+			"hasReplacement": k.ReplacementEnc.IV != "",
+			"invalidated":    k.Invalidated,
+			"pendingReplace": k.PendingReplace,
 		})
 	}
 	writeJSON(w, 200, out)
@@ -539,12 +581,62 @@ func (s *Server) handleAddKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := userFromCtx(r.Context())
-	k, err := s.store.AddKey(userIDOf(user), str(body["label"]), str(body["apiKey"]))
+	var promoExpireAt int64
+	if v, ok := body["promoExpireAt"]; ok {
+		switch n := v.(type) {
+		case float64:
+			promoExpireAt = int64(n)
+		case string:
+			if ms, err := strconv.ParseInt(n, 10, 64); err == nil {
+				promoExpireAt = ms
+			}
+		}
+	}
+	var promoTotal float64
+	if v, ok := body["promoTotal"]; ok {
+		switch n := v.(type) {
+		case float64:
+			promoTotal = n
+		case string:
+			if f, err := strconv.ParseFloat(n, 64); err == nil {
+				promoTotal = f
+			}
+		}
+	}
+	k, err := s.store.AddKey(userIDOf(user), str(body["label"]), str(body["apiKey"]), promoExpireAt, promoTotal)
 	if err != nil {
 		failErr(w, err)
 		return
 	}
 	writeJSON(w, 201, k)
+}
+
+// handleUpdateKey 更新账号名称 / 赠金过期时间（添加时没填或赠金活动续期时用）。
+func (s *Server) handleUpdateKey(w http.ResponseWriter, r *http.Request) {
+	user := userFromCtx(r.Context())
+	keyID := r.PathValue("keyId")
+	found := false
+	for _, k := range s.store.ListKeys(userIDOf(user)) {
+		if k.ID == keyID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		fail(w, 404, "账号不存在")
+		return
+	}
+	body, err := readBody(r)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	k, err := s.store.UpdateKey(keyID, body)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	writeJSON(w, 200, k)
 }
 
 func (s *Server) handleDeleteKey(w http.ResponseWriter, r *http.Request) {
@@ -1124,86 +1216,199 @@ func (s *Server) handleCheckSelfHeal(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"result": result, "config": s.store.GetSelfHeal(inst.ID)})
 }
 
-// ---------- 账号组 handlers ----------
+// ---------- DDNS handlers ----------
 
-func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.store.ListAccountGroups())
+// handleGetDDNS 返回实例的 DDNS 配置（未配置时给默认空配置，前端直接渲染表单）。
+func (s *Server) handleGetDDNS(w http.ResponseWriter, r *http.Request) {
+	user := userFromCtx(r.Context())
+	_, inst, err := s.resolveInstance(user, r.PathValue("id"))
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	cfg := s.store.GetDDNS(inst.ID)
+	if cfg == nil {
+		cfg = &store.DDNSConfig{InstanceID: inst.ID, TTL: 300}
+	}
+	writeJSON(w, 200, cfg)
 }
 
-func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
+// handlePutDDNS 保存 DDNS 配置（Cloudflare Zone ID + 主机名）。
+func (s *Server) handlePutDDNS(w http.ResponseWriter, r *http.Request) {
+	user := userFromCtx(r.Context())
+	_, inst, err := s.resolveInstance(user, r.PathValue("id"))
+	if err != nil {
+		failErr(w, err)
+		return
+	}
 	body, err := readBody(r)
 	if err != nil {
 		failErr(w, err)
 		return
 	}
-	keyIDs, _ := body["keyIds"].([]any)
-	if len(keyIDs) < 2 {
-		fail(w, 400, "账号组至少需要 2 个账号")
+	if str(body["zoneId"]) == "" || str(body["hostname"]) == "" {
+		fail(w, 400, "Zone ID 与主机名必填")
 		return
 	}
-	owned := map[string]bool{}
-	for _, k := range s.store.ListKeys(userIDOf(userFromCtx(r.Context()))) {
-		owned[k.ID] = true
+	enabled := true
+	if v, ok := body["enabled"].(bool); ok {
+		enabled = v
 	}
-	for _, kid := range keyIDs {
-		if ks, ok := kid.(string); ok && !owned[ks] {
-			fail(w, 403, "只能把自己的账号加入组")
-			return
+	patch := map[string]any{
+		"enabled":  enabled,
+		"zoneId":   str(body["zoneId"]),
+		"zoneName": str(body["zoneName"]),
+		"hostname": str(body["hostname"]),
+	}
+	if v, ok := body["ttl"].(float64); ok && v > 0 {
+		patch["ttl"] = v
+	}
+	if v, ok := body["proxied"].(bool); ok {
+		patch["proxied"] = v
+	}
+	cfg, err := s.store.SetDDNS(inst.ID, patch)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	s.store.AddEvent("ddns", "info", fmtMessage(inst.Label, inst.ID)+fmt.Sprintf(
+		"DDNS 配置已%s（%s.%s → 实例 IP）", boolZh(cfg.Enabled), cfg.Hostname, cfg.ZoneName))
+	writeJSON(w, 200, cfg)
+}
+
+// handleDeleteDDNS 删除 DDNS 配置（DNS 记录本身保留在 Cloudflare）。
+func (s *Server) handleDeleteDDNS(w http.ResponseWriter, r *http.Request) {
+	user := userFromCtx(r.Context())
+	_, inst, err := s.resolveInstance(user, r.PathValue("id"))
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	s.store.DeleteDDNS(inst.ID)
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// handleSyncDDNS 手动立即同步一次（调试 / 换 IP 后不想等周期时用）。
+func (s *Server) handleSyncDDNS(w http.ResponseWriter, r *http.Request) {
+	user := userFromCtx(r.Context())
+	_, inst, err := s.resolveInstance(user, r.PathValue("id"))
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	s.monitor.SyncDDNSFor(inst.ID)
+	cfg := s.store.GetDDNS(inst.ID)
+	writeJSON(w, 200, cfg)
+}
+
+// ---------- Cloudflare handlers ----------
+
+func (s *Server) handleGetCF(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, s.store.PublicCF())
+}
+
+func (s *Server) handlePutCF(w http.ResponseWriter, r *http.Request) {
+	body, err := readBody(r)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	if str(body["email"]) == "" && str(body["apiKey"]) == "" {
+		fail(w, 400, "邮箱与 API Key 至少填一项（Token 模式邮箱可空）")
+		return
+	}
+	cfg, err := s.store.SetCF(body)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	writeJSON(w, 200, cfg)
+}
+
+// handleCFZones 列出 Cloudflare 账号下的域名区（DDNS 配置下拉用）。
+func (s *Server) handleCFZones(w http.ResponseWriter, r *http.Request) {
+	pub := s.store.PublicCF()
+	if !pub.Configured {
+		fail(w, 400, "尚未配置 Cloudflare 凭证，请先在 DDNS 设置里填写")
+		return
+	}
+	key, err := s.store.CFKey()
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	zones, err := cf.New(pub.Email, key).ListZones()
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	out := make([]map[string]any, 0, len(zones))
+	for _, z := range zones {
+		out = append(out, map[string]any{"id": z.ID, "name": z.Name})
+	}
+	writeJSON(w, 200, out)
+}
+
+// ---------- Telegram handlers ----------
+
+func (s *Server) handleGetTG(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, s.store.PublicTG())
+}
+
+func (s *Server) handlePutTG(w http.ResponseWriter, r *http.Request) {
+	body, err := readBody(r)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	cfg, err := s.store.SetTG(body)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	writeJSON(w, 200, cfg)
+}
+
+// ---------- 账号替换 handlers ----------
+
+// handleSetReplacement 为账号配置替代 Token（迁移目标账号的 API Key）。
+func (s *Server) handleSetReplacement(w http.ResponseWriter, r *http.Request) {
+	user := userFromCtx(r.Context())
+	keyID := r.PathValue("keyId")
+	var owned bool
+	for _, k := range s.store.ListKeys(userIDOf(user)) {
+		if k.ID == keyID {
+			owned = true
+			break
 		}
 	}
-	g, err := s.store.CreateAccountGroup(body)
-	if err != nil {
-		failErr(w, err)
+	if !owned {
+		fail(w, 403, "只能配置自己账号的替代 Token")
 		return
 	}
-	writeJSON(w, 201, g)
-}
-
-func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 	body, err := readBody(r)
 	if err != nil {
 		failErr(w, err)
 		return
 	}
-	g, err := s.store.UpdateAccountGroup(r.PathValue("id"), body)
-	if err != nil {
+	token := str(body["replacementToken"])
+	if err := s.store.SetKeyReplacement(keyID, token); err != nil {
 		failErr(w, err)
 		return
 	}
-	writeJSON(w, 200, g)
+	// 账号已不可用（赠金耗尽/过期/API 失效）时：立即触发迁移，不等下一个监测周期
+	if token != "" && s.monitor.UnavailableReason(keyID) != "" {
+		s.monitor.ReplaceNow(keyID)
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "hasReplacement": token != ""})
 }
 
-func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
-	if err := s.store.DeleteAccountGroup(r.PathValue("id")); err != nil {
-		failErr(w, err)
-		return
-	}
-	writeJSON(w, 200, map[string]bool{"ok": true})
+// handleReplaceNow 手动触发迁移（账号确认不可用时立即执行，不等监测周期）。
+func (s *Server) handleReplaceNow(w http.ResponseWriter, r *http.Request) {
+	keyID := r.PathValue("keyId")
+	result := s.monitor.ReplaceNow(keyID)
+	writeJSON(w, 200, result)
 }
-
-func (s *Server) handleCheckGroup(w http.ResponseWriter, r *http.Request) {
-	result, err := s.monitor.CheckGroupNow(r.PathValue("id"))
-	if err != nil {
-		failErr(w, err)
-		return
-	}
-	writeJSON(w, 200, map[string]any{"result": result, "group": s.store.GetAccountGroup(r.PathValue("id"))})
-}
-
-func (s *Server) handleResetQuarantine(w http.ResponseWriter, r *http.Request) {
-	body, _ := readBody(r)
-	keyID := ""
-	if kid, ok := body["keyId"].(string); ok {
-		keyID = kid
-	}
-	if err := s.store.ResetQuarantine(r.PathValue("id"), keyID); err != nil {
-		failErr(w, err)
-		return
-	}
-	writeJSON(w, 200, map[string]bool{"ok": true})
-}
-
-// ---------- 事件 / 用户 ----------
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	limit := 100

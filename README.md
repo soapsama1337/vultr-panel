@@ -29,11 +29,13 @@ Vultr 多账号实例管理面板，单进程 Web 服务，编译为单静态二
 - [x] 实例搜索、状态筛选、预估月费用
 - [x] 账号可用性检测：凭证有效性、可用额度、开机权限（acls）
 - [x] 被墙自愈：TCP/HTTP 探测（第三方 API），连续失败自动删机重建换 IP，带每日上限
-- [x] 账号组替换：凭证失效或额度不足时自动换健康账号重建
+- [x] 账号替换：赠金消耗完 / 赠金过期 / 凭证失效时实例自动迁移到替代 Token 账号，原 Token 立即作废
+- [x] DDNS：实例 IP 变化（重建 / 账号替换）后自动同步 Cloudflare DNS A 记录，监测循环周期兜底
+- [x] Telegram 通知：可用额度低于阈值、赠金到期前 N 天（或已过期）、赠金剩余 ≤10% 或还能撑 ≤5 天推送告警，每类每天最多一次
 - [x] 开机脚本：创建时注入 cloud-init，重建自动继承
 - [x] 初始 root 密码加密保存，按需解密查看
 - [x] 事件日志，双主题（深色 / 白天）
-- [ ] 双机轮换、远程 Agent、Telegram 通知
+- [ ] 双机轮换、远程 Agent
 
 ## 运行要求
 
@@ -216,24 +218,76 @@ https://example.com/check?host={ip}&port={port}
 
 注意：第三方接口的可用性与判定准确性由提供方决定，建议先手动验证再启用自愈。
 
-## 账号组替换
+## 账号替换（替代 Token）
 
-在「账号」页创建账号组，至少 2 个账号。
+在「账号」页为账号配置「替代 Token」（迁移目标账号的 API Key）：
 
-触发条件：
+- 账号行点「替代 Token」填写并保存；留空保存 = 清除
+- 替代 Token 可指向另一个 Vultr 账号，或同一个账号的新 Key
 
-- 凭证失效（`GET /v2/account` 返回 401 / 403）
-- 可用额度低于组里设置的阈值，可用额度 = `-balance - pending_charges`
+触发条件（监测循环自动执行，或点「立即迁移」手动触发）：
+
+- **赠金消耗完**：预估赠金剩余归零（按实例月费折算，监测循环先折算再判定）
+- **赠金过期**：登记的赠金到期时间已过——到期当天起实例按真钱计费，这是最贵的坑
+- API 探测失败（`GET /v2/account` 返回 401 / 403、网络失败）同样视为不可用
+
+可用额度 = `-balance - pending_charges`，balance 为负数是信用额度不是欠费。
+
+**暂无替代 Token 时**：账号不可用不会迁移，实例配置已保存在本地缓存，
+账号标记「等待迁移」并写事件日志；之后配置替代 Token 会**立即**触发迁移
+（不用等监测周期），迁移完成后原 Token 作废。删除账号时其实例缓存一并清除。
 
 触发后流程：
 
-1. 选组内可用且未隔离的账号作为目标，没有可用账号时只告警不替换
-2. 列出故障账号下的实例，账号已失效时回退用缓存快照
-3. 逐台在健康账号上用组内预填配置重建，留空的字段沿用原实例
-4. 尝试删除旧实例。旧账号失效导致删除失败时只记警告，需要手动去 Vultr 控制台删除，否则继续计费
-5. 脚本和自愈配置迁移到新实例，故障账号被隔离，确认无误后点「重置隔离」
+1. 列出原账号下的实例，账号已失效拉不到时回退用缓存快照
+2. 逐台在替代 Token 账号上按原配置创建（地区 / 套餐 / 镜像 / 标签 / 开机脚本全部沿用），等新实例运行
+3. 脚本 / 自愈 / DDNS 配置迁移到新实例
+4. 删除旧实例。旧账号失效导致删除失败时只记警告，需手动去 Vultr 控制台删除，否则继续计费
+5. 替代 Token 提升为正式账号（「原账号名（替代）」），实例列表/健康检测覆盖新实例
+6. 原 Token 立即作废：主 Token 与替代 Token 密文全部清空并标记「已作废」，绝不再用
 
-同一时间只跑一个替换任务，所有步骤写入「事件」页。
+迁移是分钟级异步执行，同一账号防并发；所有步骤写入「事件」页。作废后的账号不会再被监测循环触碰。
+
+## DDNS（Cloudflare）
+
+实例行点「管理」→「DDNS 设置」开启。DNS 记录托管在 Cloudflare，实例 IP 变化时自动同步 A 记录。
+
+首次配置填四项（Cloudflare 凭证全局存一次，所有实例共用）：
+
+- **Cloudflare 邮箱 + API Key / Token**：邮箱 + Global API Key，或直接填 scoped Token（`Edit zone DNS` 权限）；Token 模式邮箱可留空。API Key 加密存储不回显，留空 = 保留原值
+- **Zone ID**：Cloudflare 后台域名页复制 Zone ID；点「载入 Zone」可拉取账号下所有域名供选择
+- **主机名**：如 `node1`，最终记录为 `node1.<你的域名>`
+- **TTL**：默认 300 秒，`1` = Auto
+- **橙云代理（Proxied）**：勾选后流量经 Cloudflare，隐藏源站 IP
+
+同步时机：
+
+- 删机重建 / 账号替换换 IP 后**立即**同步（不等周期）
+- 监测循环每 5 分钟兜底同步一次（实例 IP 与 DNS 记录一致时零 API 写）
+- 弹窗里可手动「立即同步」
+
+注意：Cloudflare 凭证与 Vultr 账号无关，全局一份；域名必须在 Cloudflare 账号下的某个 Zone 内。同步失败（Zone ID 错误 / Token 无权限）会记事件并在弹窗里显示原因。
+
+## Telegram 通知
+
+「账号」页底部「Telegram 通知」卡片配置：
+
+- **Bot Token**：向 [@BotFather](https://t.me/BotFather) 申请，加密存储不回显；留空 = 保留原值
+- **Chat ID**：给机器人发一条消息后访问 `https://api.telegram.org/bot<TOKEN>/getUpdates`，从 `"chat":{"id":...}` 里取
+- **额度告警阈值**：可用额度低于此值时推送（默认 $10）
+- **赠金到期前 N 天**：默认 3 天
+- **赠金剩余告警（%）**：默认 10（剩余低于总额 10% 时告警）
+- **赠金 runway 告警（天）**：默认 5（按当前消耗速度还能撑的天数 ≤ 5 时告警）
+
+告警内容（每类每天最多推一次，避免刷屏）：
+
+- ⚠️ 账号可用额度不足阈值
+- ⏰ 赠金 N 天内到期 / 🚨 赠金已过期（实例若未删除将按真钱计费）
+- 💸 预估赠金剩余低于总额 10%（可配），或按当前消耗速度还能撑 ≤ 5 天（可配）——赠金即将耗尽转真钱计费
+
+赠金过期时间：Vultr API 不返回赠金到期日，添加账号时可选填「赠金到期时间」与「赠金总额」（如试用赠金 $100），之后在账号行点「赠金到期」随时修改。到期前会先告警，到期当天起实例按真钱计费——这是最贵的坑，务必登记。
+
+赠金剩余金额：Vultr API 不返回赠金余额，面板按「实例月费 × 时长」自估——账号行显示「预估赠金剩余 $X / $总额」，监测循环每小时折算一次消耗，剩余低于阈值或耗尽时推送告警。口径是估算（套餐价 × 运行时长，不含实际账单差异），趋势参考足够，精确余额需查 Vultr 后台。
 
 ## Vultr 的坑
 
@@ -255,6 +309,12 @@ GET    /api/account/health           各 Key 余额 / 可用额度 / 开机权�
 POST   /api/account/tokens/:id/check 单账号可用性检测
 GET    /api/account/options          地区/套餐/镜像/SSH Key/启动脚本
 POST   /api/account/options/refresh
+GET/PUT /api/account/tokens/:id       PATCH 更新名称/赠金到期时间
+GET    /api/cf                        Cloudflare 凭证（邮箱可见，Key 不回显）
+PUT    /api/cf                        保存凭证（apiKey 留空 = 保留）
+GET    /api/cf/zones                  账号下的 Cloudflare Zone 列表（DDNS 下拉用）
+GET    /api/tg                        Telegram 通知配置（admin，Token 不回显）
+PUT    /api/tg                        保存通知配置（botToken 留空 = 保留）
 GET    /api/instances               读缓存，按账号分组
 POST   /api/instances/refresh       重新拉取
 GET    /api/instances/:id/status    实时状态
@@ -262,14 +322,16 @@ POST   /api/instances/:id/start|halt|reboot
 DELETE /api/instances/:id           删除（停止计费）
 POST   /api/instances/:id/rebuild   删机重建
 GET/PUT /api/instances/:id/script    GET 本地无记录时回退 Vultr API 读取已部署 user_data    GET /api/instances/:id/password
-POST   /api/account/instances       创建（返回 taskId；IPv6 默认启用，传 enable_ipv6=false 关闭）
+POST   /api/account/instances       创建（返回 taskId；IPv6 默认启用，传 enable_ipv6=false 关闭；可选 promoExpireAt 登记赠金到期）
 GET    /api/tasks  /api/tasks/:id   异步任务
 GET    /api/self-heal               所有自愈配置与状态
 GET/PUT/DELETE /api/instances/:id/self-heal
 POST   /api/instances/:id/self-heal/check   立即探测（可能触发重建）
-GET/POST /api/account-groups        PATCH/DELETE /api/account-groups/:id
-POST   /api/account-groups/:id/check        立即检测（可能触发替换）
-POST   /api/account-groups/:id/reset        重置故障账号隔离
+GET/PUT/DELETE /api/instances/:id/ddns     DDNS 配置（Zone ID/主机名/TTL/Proxied）
+POST   /api/instances/:id/ddns/sync 立即同步 Cloudflare DNS 记录
+GET/POST /api/account/tokens       PATCH/DELETE /api/account/tokens/:id
+PUT    /api/account/tokens/:id/replacement  配置替代 Token
+POST   /api/account/tokens/:id/replace     立即迁移（账号不可用时实例迁到替代 Token，原 Token 作废）
 GET    /api/events                  事件日志
 GET    /api/users  /api/groups      POST/PATCH/DELETE /api/users  (admin)
 ```
@@ -278,11 +340,12 @@ GET    /api/users  /api/groups      POST/PATCH/DELETE /api/users  (admin)
 
 ```
 cmd/panel/         Go 入口：环境变量解析、启动 HTTP 服务与后台监测
-internal/store/    状态、AES-256-GCM 加密、scrypt、权限、缓存、自愈/账号组/事件
+internal/store/    状态、AES-256-GCM 加密、scrypt、权限、缓存、自愈/DDNS/Cloudflare/TG通知/账号替换/事件
 internal/vultr/    Vultr API v2 客户端（分页 / 错误 / 归一化）
 internal/task/    异步任务（创建轮询、删机重建、requestId 幂等去重）
-internal/monitor/ 后台监测：被墙自愈、账号状态、账号组替换
+internal/monitor/  后台监测：被墙自愈、DDNS 同步、额度/赠金告警、账号替换（替代 Token）
 internal/probe/   TCP 直连 + HTTP 探测（被墙自愈用）
+internal/cf/      Cloudflare DNS API 客户端（DDNS 同步用）
 internal/server/  HTTP 路由、鉴权中间件、各业务 handler、静态资源
 web/              前端（index.html / app.js / style.css，编译进二进制）
 tests/            Go 端到端测试（自带 mock 模拟器，-race 可跑）
@@ -300,7 +363,7 @@ go test -race ./tests/         # 带竞态检测
 ```
 
 - `TestE2E`（19 项）：登录、Key 加密与脱敏、动态选项、刷新、创建、任务轮询、SSH 命令、初始密码加解密、脚本读写与重建继承、电源操作、删机重建、删除清理、requestId 幂等。
-- `TestE2EMonitor`（14 项）：可用额度计算、欠费判定、探测失败触发自愈、自愈配置迁移、每日重建计数、账号组创建、欠费触发替换、故障账号隔离、实例落到健康账号、隔离后不重复替换、事件日志。
+- `TestE2EMonitor`（14 项）：可用额度计算、欠费判定、探测失败触发自愈、自愈配置迁移、每日重建计数、替代 Token 配置、赠金过期自动触发迁移、赠金有效账号不误迁移、原 Token 作废、迁移后实例清空、作废后不重复迁移、事件日志。
 
 模拟器约定：token 含 `POOR` = 额度不足账号、含 `BAD` = 凭证失效；`/v2/probe` 是可控探测端点，`203.0.113.x` 一律判定被墙。
 

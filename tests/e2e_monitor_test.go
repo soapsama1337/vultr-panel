@@ -1,23 +1,32 @@
 package tests
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
 
-// 被墙自愈 + 账号组替换的离线验证（移植自 e2e-monitor.js，14 项）：
+// 被墙自愈 + 账号替换（替代 Token）的离线验证（移植自 e2e-monitor.js）：
 // 可用额度计算、欠费判定、探测失败触发自愈、自愈配置迁移、每日重建计数、
-// 账号组创建、欠费触发替换、故障账号隔离、实例落到健康账号、隔离后不重复替换、事件日志。
+// 替代 Token 配置、赠金过期自动触发迁移、原 Token 作废、迁移后实例清空、
+// 赠金有效账号不误迁移、作废后不重复迁移、事件日志。
 //
 // 运行：go test ./tests/ -run TestE2EMonitor -v
 func TestE2EMonitor(t *testing.T) {
-	t.Log("=== 被墙自愈 / 账号组替换 离线测试 ===")
+	t.Log("=== 被墙自愈 / 账号替换 离线测试 ===")
 	h := newHarness(t)
 	h.login()
 
-	// ---- 两个账号：A 正常，B 欠费 ----
-	A := h.call("POST", "/api/account/tokens", map[string]string{"label": "账号A", "apiKey": "MOCK-A-TOKEN"})
-	B := h.call("POST", "/api/account/tokens", map[string]string{"label": "账号B", "apiKey": "POOR-B-TOKEN"})
+	// ---- 两个账号：A 赠金有效（对照组，不迁移），B 赠金已过期（触发迁移）----
+	// 触发口径：赠金消耗完或赠金过期即账号不可用
+	A := h.call("POST", "/api/account/tokens", map[string]any{
+		"label": "账号A", "apiKey": "MOCK-A-TOKEN",
+		"promoExpireAt": float64(nowPlus(30 * 24 * time.Hour).UnixMilli()), "promoTotal": float64(100),
+	})
+	B := h.call("POST", "/api/account/tokens", map[string]any{
+		"label": "账号B", "apiKey": "POOR-B-TOKEN",
+		"promoExpireAt": float64(nowPlus(-time.Hour).UnixMilli()), "promoTotal": float64(100),
+	})
 
 	health := h.callArray("GET", "/api/account/health", nil)
 	ha, hb := findHealth(health, A["id"].(string)), findHealth(health, B["id"].(string))
@@ -85,61 +94,95 @@ func TestE2EMonitor(t *testing.T) {
 		t.Errorf("重建次数已计数失败: %v", moved)
 	}
 
-	// ---- 账号组替换：B 欠费 → 在 A 上重建 ----
-	grp := h.call("POST", "/api/account-groups", map[string]any{
-		"name": "生产组", "keyIds": []string{A["id"].(string), B["id"].(string)},
-		"balanceThreshold": float64(5), "enabled": true,
-		"target": map[string]any{
-			"region": "nrt", "plan": "vc2-1c-2gb", "os_id": float64(1743),
-			"label": "replaced-instance",
-		},
+	// ---- 两个账号都配替代 Token：A 赠金有效不迁移，B 赠金过期自动迁移 ----
+	h.call("PUT", "/api/account/tokens/"+A["id"].(string)+"/replacement", map[string]any{
+		"replacementToken": "MOCK-A-REPL",
 	})
-	if _, ok := grp["id"].(string); !ok {
-		t.Fatalf("创建账号组失败: %v", grp)
-	}
-
-	gc := h.call("POST", "/api/account-groups/"+grp["id"].(string)+"/check", nil)
-	if result, _ := gc["result"].(map[string]any); result["status"] != "replaced" {
-		t.Errorf("欠费账号触发自动替换失败: %v", gc)
-	}
-	group, _ := gc["group"].(map[string]any)
-	if quarantined, ok := group["quarantined"].(map[string]any); !ok || quarantined[B["id"].(string)] == nil {
-		t.Errorf("欠费账号被隔离（不重复触发）失败: %v", group)
-	}
-
-	// 账号组检测有 60s 间隔：距上次检测满 60s 再验证「隔离后不重复替换」
-	checkStart := time.Now()
-
-	// ---- 实例落到健康账号 A，B 上清空 ----
-	h.call("POST", "/api/instances/refresh", map[string]any{})
-	list := h.call("GET", "/api/instances", nil)
-	onA, onB := 0, 0
-	var labelA string
-	for _, item := range asArray(list["instances"]) {
-		cfg, _ := item.(map[string]any)
-		if keyID, _ := cfg["keyId"].(string); keyID == A["id"].(string) {
-			onA++
-			if label, _ := cfg["label"].(string); label == "replaced-instance" {
-				labelA = label
+	h.call("PUT", "/api/account/tokens/"+B["id"].(string)+"/replacement", map[string]any{
+		"replacementToken": "MOCK-REPL-TOKEN",
+	})
+	repl := h.callArray("GET", "/api/account/tokens", nil)
+	for _, item := range repl {
+		if k, ok := item.(map[string]any); ok && (k["id"] == A["id"] || k["id"] == B["id"]) {
+			if k["hasReplacement"] != true {
+				t.Errorf("替代 Token 配置保存失败: %v", k)
 			}
-		} else if keyID == B["id"].(string) {
-			onB++
 		}
 	}
-	if onA != 1 || labelA != "replaced-instance" {
-		t.Errorf("新实例落在健康账号 A 上失败: %v", list)
+
+	// ---- 等监测循环自动触发 B 的迁移（赠金过期，tick 1.5s）----
+	triggered := false
+	deadline = nowPlus(30 * time.Second)
+	for time.Now().Before(deadline) {
+		events := h.callArray("GET", "/api/events?limit=20", nil)
+		triggered = false
+		for _, e := range events {
+			if ev, ok := e.(map[string]any); ok && str(ev["type"]) == "replace" &&
+				strings.Contains(str(ev["message"]), "赠金已过期，实例开始迁移") {
+				triggered = true
+			}
+		}
+		if triggered {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
 	}
-	if onB != 0 {
-		t.Errorf("欠费账号 B 上已无实例失败: B 剩 %d 台", onB)
+	if !triggered {
+		t.Fatal("赠金过期未自动触发账号替换")
 	}
 
-	// ---- 隔离后再次检测不应重复替换 ----
-	if remaining := 61*time.Second - time.Since(checkStart); remaining > 0 {
-		time.Sleep(remaining)
+	// ---- 等迁移完成（事件日志出现「Token 已作废」）----
+	done := false
+	deadline = nowPlus(60 * time.Second)
+	for time.Now().Before(deadline) {
+		events := h.callArray("GET", "/api/events?limit=20", nil)
+		done = false
+		for _, e := range events {
+			if ev, ok := e.(map[string]any); ok && str(ev["type"]) == "replace" && strings.Contains(str(ev["message"]), "已作废") {
+				done = true
+			}
+		}
+		if done {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
 	}
-	again := h.call("POST", "/api/account-groups/"+grp["id"].(string)+"/check", nil)
-	if result, _ := again["result"].(map[string]any); result["status"] != "ok" {
-		t.Errorf("隔离后不重复替换失败: %v", again)
+	if !done {
+		t.Fatal("账号替换迁移完成但未记录「Token 已作废」事件")
+	}
+
+	// ---- 赠金过期账号 B 已作废、实例已迁走 ----
+	tokens := h.callArray("GET", "/api/account/tokens", nil)
+	for _, item := range tokens {
+		if k, ok := item.(map[string]any); ok {
+			if k["id"] == B["id"].(string) && k["invalidated"] != true {
+				t.Errorf("赠金过期账号 B 作废标记失败: %v", k)
+			}
+			// 对照组：赠金有效的 A 不应被迁移
+			if k["id"] == A["id"].(string) && k["invalidated"] == true {
+				t.Errorf("赠金有效的账号 A 被误迁移作废: %v", k)
+			}
+		}
+	}
+
+	h.call("POST", "/api/instances/refresh", map[string]any{})
+	list := h.call("GET", "/api/instances", nil)
+	onB := 0
+	for _, item := range asArray(list["instances"]) {
+		if cfg, ok := item.(map[string]any); ok {
+			if keyID, _ := cfg["keyId"].(string); keyID == B["id"].(string) {
+				onB++
+			}
+		}
+	}
+	if onB != 0 {
+		t.Errorf("赠金过期账号 B 上已无实例失败: B 剩 %d 台", onB)
+	}
+
+	// ---- 隔离后再次迁移不应重复触发（已作废直接跳过）----
+	again := h.call("POST", "/api/account/tokens/"+B["id"].(string)+"/replace", nil)
+	if status, _ := again["status"].(string); status != "no-replacement" {
+		t.Errorf("已作废账号不再重复迁移失败: %v", again)
 	}
 
 	// ---- 事件日志已记录自愈与替换 ----
@@ -148,19 +191,19 @@ func TestE2EMonitor(t *testing.T) {
 	if len(arr) < 3 {
 		t.Errorf("事件日志已记录自愈与替换失败：仅 %d 条", len(arr))
 	}
-	hasAccountGroup, hasSelfHeal := false, false
+	hasReplace, hasSelfHeal := false, false
 	for _, e := range arr {
 		if ev, ok := e.(map[string]any); ok {
 			switch str(ev["type"]) {
-			case "account-group":
-				hasAccountGroup = true
+			case "replace":
+				hasReplace = true
 			case "self-heal":
 				hasSelfHeal = true
 			}
 		}
 	}
-	if !hasAccountGroup || !hasSelfHeal {
-		t.Errorf("事件日志已记录自愈与替换失败: account-group=%v self-heal=%v", hasAccountGroup, hasSelfHeal)
+	if !hasReplace || !hasSelfHeal {
+		t.Errorf("事件日志已记录替换与自愈失败: replace=%v self-heal=%v", hasReplace, hasSelfHeal)
 	}
 }
 

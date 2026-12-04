@@ -78,6 +78,8 @@ type Deps struct {
 	Store     *store.Store
 	NewClient func(keyID string) *vultr.Client
 	SSHPort   int
+	// SyncDDNS 在实例（含重建）就绪后同步 DDNS；nil = 未启用。
+	SyncDDNS func(instanceID string)
 }
 
 // Manager 管理任务表与创建幂等去重。
@@ -419,6 +421,7 @@ func (m *Manager) runRebuild(t *Task, oldID string, overrides map[string]any) {
 	}
 	d.Store.MoveScript(oldID, created.ID)
 	d.Store.MoveSelfHeal(oldID, created.ID)
+	d.Store.MoveDDNS(oldID, created.ID)
 	// 从缓存移除旧实例，避免残留
 	if cache := d.Store.GetCache(t.KeyID); cache != nil {
 		var list []store.Instance
@@ -428,6 +431,10 @@ func (m *Manager) runRebuild(t *Task, oldID string, overrides map[string]any) {
 			}
 		}
 		d.Store.SetCache(t.KeyID, list)
+	}
+	// 重建换 IP：DDNS 记录立即同步（不等监测周期）
+	if d.SyncDDNS != nil {
+		d.SyncDDNS(created.ID)
 	}
 	m.finishCreate(t, client, final)
 }
