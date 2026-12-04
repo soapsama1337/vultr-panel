@@ -367,7 +367,7 @@ func (s *Server) loadOptions(force bool) (*store.Options, error) {
 	}
 	for _, o := range os {
 		out.OS = append(out.OS, store.OSOption{
-			ID: str(o["id"]), Name: str(o["name"]), Family: str(o["family"]), Arch: str(o["arch"]),
+			ID: fmt.Sprintf("%d", numOr(o["id"])), Name: str(o["name"]), Family: str(o["family"]), Arch: str(o["arch"]),
 		})
 	}
 	for _, k := range sshKeys {
