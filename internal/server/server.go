@@ -908,7 +908,7 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "请选择有效的 Vultr 账号")
 		return
 	}
-	if str(body["region"]) == "" || str(body["plan"]) == "" || body["os_id"] == nil {
+	if str(body["region"]) == "" || str(body["plan"]) == "" || numOr(body["os_id"]) == 0 {
 		fail(w, 400, "地区 / 套餐 / 系统为必填")
 		return
 	}
