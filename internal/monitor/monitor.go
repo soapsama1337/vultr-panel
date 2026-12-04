@@ -9,6 +9,7 @@ package monitor
 
 import (
 	"fmt"
+	"encoding/base64"
 	"log"
 	"slices"
 	"sync"
@@ -343,9 +344,9 @@ func (m *Monitor) replaceAccount(group *store.AccountGroup, badKeyID, goodKeyID,
 			"activation_email": false,
 		}
 		if ud, ok := target["user_data"].(string); ok && ud != "" {
-			payload["user_data"] = ud
+			payload["user_data"] = base64.StdEncoding.EncodeToString([]byte(ud))
 		} else if script := m.deps.Store.GetScript(inst.ID); script != "" {
-			payload["user_data"] = script
+			payload["user_data"] = base64.StdEncoding.EncodeToString([]byte(script))
 		}
 		if inst.Hostname != "" {
 			payload["hostname"] = inst.Hostname

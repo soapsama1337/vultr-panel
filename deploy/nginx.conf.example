@@ -1,0 +1,71 @@
+# Vultr 面板 Nginx 反向代理示例
+#
+# 用法：
+#   1. 复制到 /etc/nginx/sites-available/vultr-panel.conf
+#   2. 按注释改域名和证书路径
+#   3. ln -s 到 sites-enabled，nginx -t && systemctl reload nginx
+#
+# 面板默认只监听 127.0.0.1:8787（PANEL_BIND / PANEL_PORT 可改），
+# 对外必须走本配置的 TLS，不要把面板直接暴露到公网。
+
+# WebSocket/SSE 预留（当前为轮询，未来若加实时推送无需改配置）
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+upstream vultr_panel {
+    server 127.0.0.1:8787;
+    keepalive 16;
+}
+
+# HTTP → HTTPS 跳转
+server {
+    listen 80;
+    listen [::]:80;
+    server_name panel.example.com;
+
+    # certbot 验证路径放行
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name panel.example.com;   # ← 改成你的域名
+
+    # TLS 证书（certbot --nginx -d panel.example.com 可自动生成）
+    ssl_certificate     /etc/letsencrypt/live/panel.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/panel.example.com/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 1d;
+
+    # 面板是 SPA + 长耗时操作（创建实例、自愈重建可达分钟级），放宽超时
+    client_max_body_size 10m;
+    proxy_read_timeout    300s;
+    proxy_send_timeout    300s;
+
+    # 安全响应头
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-Frame-Options DENY always;
+    add_header Referrer-Policy same-origin always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+
+    location / {
+        proxy_pass http://vultr_panel;
+        proxy_http_version 1.1;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Upgrade    $http_upgrade;
+        proxy_set_header Host       $host;
+        proxy_set_header X-Real-IP  $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}

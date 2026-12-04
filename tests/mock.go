@@ -233,6 +233,11 @@ func (m *MockVultr) makeInstance(payload map[string]any, pending bool) map[strin
 	firewallGroupID, _ := payload["firewall_group_id"].(string)
 	enableIPv6, _ := payload["enable_ipv6"].(bool)
 	userData, _ := payload["user_data"].(string)
+	if userData != "" {
+		if decoded, err := base64.StdEncoding.DecodeString(userData); err == nil {
+			userData = string(decoded)
+		}
+	}
 
 	mainIP := "0.0.0.0"
 	status := "pending"

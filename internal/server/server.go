@@ -9,6 +9,7 @@ package server
 
 import (
 	"encoding/json"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -938,7 +939,7 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		payload["script_id"] = sid
 	}
 	if ud := str(body["user_data"]); ud != "" {
-		payload["user_data"] = ud
+		payload["user_data"] = base64.StdEncoding.EncodeToString([]byte(ud))
 	}
 	if tags, ok := body["tags"].([]any); ok && len(tags) > 0 {
 		ts := make([]string, 0, len(tags))

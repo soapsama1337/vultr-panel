@@ -8,6 +8,7 @@ package task
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/base64"
 	"fmt"
 	"slices"
 	"sync"
@@ -398,7 +399,7 @@ func (m *Manager) runRebuild(t *Task, oldID string, overrides map[string]any) {
 		"activation_email": false,
 	}
 	if script != "" {
-		payload["user_data"] = script
+		payload["user_data"] = base64.StdEncoding.EncodeToString([]byte(script))
 	}
 	// IPv6 重建保留：上游 features 含 "ipv6" 时回传 enable_ipv6，避免重建后丢 IPv6
 	if slices.Contains(old.Features, "ipv6") {
