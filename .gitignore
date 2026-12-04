@@ -5,3 +5,4 @@ unslop/
 *.log
 node_modules/
 .DS_Store
+vultr-panel
