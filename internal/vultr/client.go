@@ -302,6 +302,12 @@ func (c *Client) GetAccount() (map[string]any, error) {
 	return data, nil
 }
 
+// ListBillingHistory 账单历史（type=credit 的条目日期 ≈ 赠金发放日）。
+// Vultr API 不返回赠金到期时间，用最早 credit 条目 + 30 天推算。
+func (c *Client) ListBillingHistory() ([]map[string]any, error) {
+	return c.paginate("/billing/history", "billing_history")
+}
+
 // ---------- 防火墙（尽力而为，失败不阻塞创建）----------
 
 func (c *Client) ListFirewalls() ([]map[string]any, error) {

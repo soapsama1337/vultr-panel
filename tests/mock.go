@@ -130,6 +130,18 @@ func (m *MockVultr) handle(w http.ResponseWriter, r *http.Request) {
 			"balance": balance, "pending_charges": 0,
 			"email": "mock@example.com", "name": name,
 		}})
+	case "/billing/history":
+		// 赠金推算测试：按 token 控制最早 credit/payment 条目
+		// POOR → expire_date 30 天前（已过期）；MOCK-A-TOKEN → expire_date 10 天后
+		expireOffset := 10 * 24 * time.Hour
+		if strings.Contains(token, "POOR") {
+			expireOffset = -30 * 24 * time.Hour
+		}
+		writeJSON2(w, 200, map[string]any{"billing_history": []map[string]any{
+			// 真实格式：type=payment、amount 为负、带 expire_date（官方文档未列，实测有）
+			{"id": 1, "date": time.Now().AddDate(0, 0, -40).Format(time.RFC3339), "type": "payment", "description": "Account Credit", "amount": -300, "balance": -300, "status": "completed", "expire_date": time.Now().Add(expireOffset).Format("2006-01-02")},
+			{"id": 2, "date": time.Now().AddDate(0, 0, -10).Format(time.RFC3339), "type": "invoice", "description": "Invoice #123", "amount": 12, "balance": -312},
+		}})
 	case "/firewalls":
 		if r.Method == "GET" {
 			writeJSON2(w, 200, paged([]map[string]any{{"id": "fw-1", "description": "vultr-panel-allow-all"}}, "firewalls"))

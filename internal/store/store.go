@@ -1619,6 +1619,34 @@ func (s *Store) SetKeyPendingReplace(keyID string, pending bool) error {
 	return errors.New("账号不存在")
 }
 
+// GetKey 取账号（副本）。找不到返回错误。
+func (s *Store) GetKey(keyID string) (*Key, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for i := range s.state.Keys {
+		if s.state.Keys[i].ID == keyID {
+			k := s.state.Keys[i]
+			return &k, nil
+		}
+	}
+	return nil, errors.New("账号不存在")
+}
+
+// SetKeyPromoExpire 设置赠金到期时间（UnixMilli）。
+// 调用方负责保证不覆盖手登记值（monitor 推算仅在未登记时写入）。
+func (s *Store) SetKeyPromoExpire(keyID string, ts int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.state.Keys {
+		if s.state.Keys[i].ID != keyID {
+			continue
+		}
+		s.state.Keys[i].PromoExpireAt = ts
+		return s.saveLocked()
+	}
+	return errors.New("账号不存在")
+}
+
 // GetKeyReplacement 解密替代 Token（仅在内存中使用）。
 func (s *Store) GetKeyReplacement(keyID string) (string, error) {
 	s.mu.RLock()

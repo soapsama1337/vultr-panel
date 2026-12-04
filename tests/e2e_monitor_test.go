@@ -94,6 +94,31 @@ func TestE2EMonitor(t *testing.T) {
 		t.Errorf("重建次数已计数失败: %v", moved)
 	}
 
+	// ---- 赠金到期自动推算：未手登记时，健康检测从 billing history 推算 ----
+	C := h.call("POST", "/api/account/tokens", map[string]any{
+		"label": "账号C", "apiKey": "MOCK-A-TOKEN", // mock：payment 条目 expire_date = 10 天后
+	})
+	h.callArray("GET", "/api/account/health", nil) // 触发健康检测（含推算）
+	derived := false
+	deadline = nowPlus(10 * time.Second)
+	for time.Now().Before(deadline) {
+		tokens := h.callArray("GET", "/api/account/tokens", nil)
+		for _, item := range tokens {
+			if k, ok := item.(map[string]any); ok && k["id"] == C["id"] {
+				if k["promoExpireAt"] != nil && k["promoExpireAt"] != float64(0) {
+					derived = true
+				}
+			}
+		}
+		if derived {
+			break
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	if !derived {
+		t.Error("未手登记的账号 C 未能从 billing history 推算出赠金到期时间")
+	}
+
 	// ---- 两个账号都配替代 Token：A 赠金有效不迁移，B 赠金过期自动迁移 ----
 	h.call("PUT", "/api/account/tokens/"+A["id"].(string)+"/replacement", map[string]any{
 		"replacementToken": "MOCK-A-REPL",
