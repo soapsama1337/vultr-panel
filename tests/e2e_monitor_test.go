@@ -269,6 +269,8 @@ func TestE2EInstanceGuard(t *testing.T) {
 	h.call("PUT", "/api/instances/"+oldID+"/script", map[string]string{"script": "#!/bin/bash\necho guard"})
 	h.call("PUT", "/api/cf", map[string]any{"email": "cf@example.com", "key": "cf-key"})
 	h.call("PUT", "/api/instances/"+oldID+"/ddns", map[string]any{"enabled": true, "zoneId": "zone-1", "hostname": "guard.example.com"})
+	// 旧实例的 SSH 密码（重建后应沿用）
+	oldPw, _ := h.call("GET", "/api/instances/"+oldID+"/password", nil)["password"].(string)
 
 	// ---- 模拟外部删除：直接打 mock 的 DELETE（面板缓存不动）----
 	delReq, _ := http.NewRequest("DELETE", h.mockBase+"/instances/"+oldID, nil)
@@ -305,6 +307,12 @@ func TestE2EInstanceGuard(t *testing.T) {
 	}
 	if newID == "" || newID == oldID {
 		t.Fatalf("自动重建失败：新实例未出现（old=%s new=%s）", oldID, newID)
+	}
+
+	// 重建沿用旧实例的 SSH 密码
+	pwAfter := h.call("GET", "/api/instances/"+newID+"/password", nil)
+	if got, _ := pwAfter["password"].(string); got != oldPw {
+		t.Errorf("守护重建后 SSH 密码未沿用: old=%s new=%v", oldPw, pwAfter)
 	}
 
 	if sc := h.call("GET", "/api/instances/"+newID+"/script", nil); sc["script"] != "#!/bin/bash\necho guard" {

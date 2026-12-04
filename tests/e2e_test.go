@@ -89,7 +89,8 @@ func TestE2E(t *testing.T) {
 
 	// 10. 解密读取初始密码
 	pw := h.call("GET", "/api/instances/"+id1+"/password", nil)
-	if password, _ := pw["password"].(string); !startsWith(password, "MockPass-") {
+	oldPw, _ := pw["password"].(string)
+	if !startsWith(oldPw, "MockPass-") {
 		t.Errorf("解密读取初始密码失败: %v", pw)
 	}
 
@@ -166,6 +167,12 @@ func TestE2E(t *testing.T) {
 	newID, _ := t2["instanceId"].(string)
 	if newID == "" || newID == id1 {
 		t.Errorf("重建换了实例 ID 失败: %v", t2)
+	}
+
+	// 15.5 重建沿用旧实例的 SSH 密码（凭证不变）
+	pwAfter := h.call("GET", "/api/instances/"+newID+"/password", nil)
+	if got, _ := pwAfter["password"].(string); got != oldPw {
+		t.Errorf("重建后 SSH 密码应沿用旧实例（%s），实际 %v", oldPw, pwAfter)
 	}
 
 	// 16. 列表只剩新实例

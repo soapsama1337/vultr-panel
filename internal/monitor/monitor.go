@@ -549,6 +549,10 @@ func (m *Monitor) replaceAccountFromKey(keyID, reason string) {
 		if script := m.deps.Store.GetScript(inst.ID); script != "" {
 			payload["scriptId"] = script
 		}
+		// 迁移沿用原实例的 SSH 密码（新实例 SSH 凭证不变）
+		if pw := m.deps.Store.GetPassword(inst.ID); pw != "" {
+			payload["default_password"] = pw
+		}
 		data, err := newClient.CreateInstance(payload)
 		if err != nil {
 			failed++
@@ -572,10 +576,14 @@ func (m *Monitor) replaceAccountFromKey(keyID, reason string) {
 			continue
 		}
 		newID := ready.ID
-		// 配置迁移：脚本 / 自愈 / DDNS 跟随新实例
+		// 配置迁移：脚本 / 自愈 / DDNS / 密码跟随新实例
 		m.deps.Store.MoveScript(inst.ID, newID)
 		m.deps.Store.MoveSelfHeal(inst.ID, newID)
 		m.deps.Store.MoveDDNS(inst.ID, newID)
+		if pw := m.deps.Store.GetPassword(inst.ID); pw != "" {
+			m.deps.Store.SetPassword(newID, pw) // 迁移沿用原密码（创建时已指定给新实例）
+			m.deps.Store.SetPassword(inst.ID, "")
+		}
 		// 删旧实例（账号已死时可能失败，不阻断迁移结果）
 		if err := m.deps.NewClient(keyID).DeleteInstance(inst.ID); err != nil {
 			m.deps.Store.AddEvent("replace", "warn",

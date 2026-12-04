@@ -395,6 +395,11 @@ func (m *Manager) runRebuild(t *Task, oldID string, overrides map[string]any) {
 	if script != "" {
 		payload["user_data"] = base64.StdEncoding.EncodeToString([]byte(script))
 	}
+	// 重建沿用旧实例的 SSH 密码：Vultr 重建默认重新生成密码，
+	// 沿用则 SSH 凭证不变（旧密码已加密保存在本地）
+	if oldPw := d.Store.GetPassword(oldID); oldPw != "" {
+		payload["default_password"] = oldPw
+	}
 	// IPv6 重建保留：上游 features 含 "ipv6" 时回传 enable_ipv6，避免重建后丢 IPv6
 	if slices.Contains(old.Features, "ipv6") {
 		payload["enable_ipv6"] = true
@@ -411,8 +416,15 @@ func (m *Manager) runRebuild(t *Task, oldID string, overrides map[string]any) {
 	}
 	created := vultr.NormalizeMap(createdRaw)
 	m.step(t, "以相同配置创建新实例", "ok", created.ID)
-	if created.DefaultPassword != "" {
-		d.Store.SetPassword(created.ID, created.DefaultPassword)
+	// 响应回显了密码用它；没回显则沿用旧密码——绝不能丢
+	password := created.DefaultPassword
+	if password == "" {
+		if oldPw := d.Store.GetPassword(oldID); oldPw != "" {
+			password = oldPw
+		}
+	}
+	if password != "" {
+		d.Store.SetPassword(created.ID, password)
 	}
 	d.Store.SetPassword(oldID, "")
 	if script != "" {
@@ -530,9 +542,14 @@ func (m *Manager) runRecreate(t *Task, oldID string) {
 		return
 	}
 	script := d.Store.GetScript(oldID)
+	// 重建沿用旧实例的 SSH 密码（Vultr 重建默认重新生成，沿用则 SSH 凭证不变）
+	oldPw := d.Store.GetPassword(oldID)
 
 	m.step(t, "以保存配置重建实例", "running", "")
 	payload := buildRecreatePayload(old, script)
+	if oldPw != "" {
+		payload["default_password"] = oldPw
+	}
 	createdRaw, err := client.CreateInstance(payload)
 	if err != nil {
 		m.failRecreate(t, err)
@@ -540,8 +557,13 @@ func (m *Manager) runRecreate(t *Task, oldID string) {
 	}
 	created := vultr.NormalizeMap(createdRaw)
 	m.step(t, "以保存配置重建实例", "ok", created.ID)
-	if created.DefaultPassword != "" {
-		d.Store.SetPassword(created.ID, created.DefaultPassword)
+	// 响应回显了密码用它；没回显（部分 API 行为）则沿用旧密码——绝不能丢
+	password := created.DefaultPassword
+	if password == "" {
+		password = oldPw
+	}
+	if password != "" {
+		d.Store.SetPassword(created.ID, password)
 	}
 	d.Store.SetPassword(oldID, "") // 旧实例已不存在，清掉残留密码记录
 
