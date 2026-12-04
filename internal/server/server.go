@@ -917,20 +917,6 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 	if h := str(body["hostname"]); h != "" {
 		payload["hostname"] = h
 	}
-	if ids, ok := body["sshkey_id"].([]any); ok && len(ids) > 0 {
-		ss := make([]string, 0, len(ids))
-		for _, item := range ids {
-			if ks, ok := item.(string); ok {
-				ss = append(ss, ks)
-			}
-		}
-		if len(ss) > 0 {
-			payload["sshkey_id"] = ss
-		}
-	}
-	if sid := str(body["script_id"]); sid != "" {
-		payload["script_id"] = sid
-	}
 	if ud := str(body["user_data"]); ud != "" {
 		payload["user_data"] = base64.StdEncoding.EncodeToString([]byte(ud))
 	}
@@ -963,17 +949,6 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		payload["firewall_group_id"] = fid
 	}
 
-	firewallWarning := ""
-	if b, _ := body["allowAllFirewall"].(bool); b {
-		gid, err := s.newClient(keyID).EnsureAllowAllFirewall()
-		if err != nil {
-			// 尽力而为：防火墙失败不阻塞开机，但把原因回给前端
-			firewallWarning = err.Error()
-		} else {
-			payload["firewall_group_id"] = gid
-		}
-	}
-
 	saveScript := false
 	if b, _ := body["saveScript"].(bool); b {
 		saveScript = true
@@ -986,7 +961,7 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"taskId": t.ID, "duplicate": true})
 		return
 	}
-	writeJSON(w, 202, map[string]any{"taskId": t.ID, "firewallWarning": firewallWarning})
+	writeJSON(w, 202, map[string]any{"taskId": t.ID})
 }
 func numOr(v any) int {
 	switch n := v.(type) {

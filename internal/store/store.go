@@ -309,6 +309,7 @@ type v1State struct {
 	Users         []User                     `json:"users"`
 	Keys          []Key                      `json:"keys"`
 	Cache         map[string]*InstanceCache  `json:"cache"`
+	Caches        map[string]*InstanceCache  `json:"caches"`
 	Options       *Options                   `json:"options"`
 	Scripts       map[string]string          `json:"scripts"`
 	Passwords     map[string]Blob            `json:"passwords"`
@@ -354,6 +355,9 @@ func migrateV1(raw []byte) (*State, error) {
 	}
 	if old.Cache != nil {
 		s.Caches = old.Cache
+	}
+	if len(old.Caches) > 0 {
+		s.Caches = old.Caches
 	}
 	s.Options = old.Options
 	s.Scripts = old.Scripts

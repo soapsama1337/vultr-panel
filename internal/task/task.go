@@ -144,8 +144,6 @@ func (m *Manager) BeginCreate(requestID, keyID, label string, payload map[string
 	m.step(t, "提交创建请求", "pending", "")
 	if ud, ok := payload["user_data"].(string); ok && ud != "" {
 		m.step(t, "注入开机脚本", "pending", "")
-	} else if sid, ok := payload["script_id"].(string); ok && sid != "" {
-		m.step(t, "注入开机脚本", "pending", "")
 	}
 	m.step(t, "等待实例就绪", "pending", "")
 	if requestID != "" {
@@ -272,8 +270,6 @@ func (m *Manager) runCreate(t *Task, payload map[string]any, saveScript bool) {
 	}
 	if ud, ok := payload["user_data"].(string); ok && ud != "" {
 		m.step(t, "注入开机脚本", "ok", "cloud-init user_data（Vultr 无串口控制台，仅创建时注入）")
-	} else if sid, ok := payload["script_id"].(string); ok && sid != "" {
-		m.step(t, "注入开机脚本", "ok", fmt.Sprintf("startup script %s", sid))
 	}
 	final, err := m.waitReady(client, inst.ID, t)
 	if err != nil {
@@ -447,8 +443,6 @@ func (m *Manager) NewCreateTask(keyID, label string, payload map[string]any, sav
 	t := m.newTask(keyID, label)
 	m.pendingStep(t, "提交创建请求")
 	if ud, ok := payload["user_data"].(string); ok && ud != "" {
-		m.pendingStep(t, "注入开机脚本")
-	} else if sid, ok := payload["script_id"].(string); ok && sid != "" {
 		m.pendingStep(t, "注入开机脚本")
 	}
 	m.pendingStep(t, "等待实例就绪")

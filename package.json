@@ -20,6 +20,7 @@
   },
   "homepage": "https://github.com/soapsama1337/vultr-panel#readme",
   "dependencies": {
-    "@fontsource-variable/geist": "^5.3.0"
+    "@fontsource-variable/geist": "^5.3.0",
+    "reicon": "^1.2.6"
   }
 }

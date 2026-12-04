@@ -20,8 +20,6 @@ const S = {
   pollTimer: null,
 }
 
-const PERM_LABEL = { view: '查看', power: '电源', create: '创建/删除', script: '脚本', admin: '管理' }
-
 // 主题：白天/夜间，刷新后保持。启动时同步设置，避免先闪一帧深色
 function initTheme() {
   let t = null
@@ -108,21 +106,7 @@ const CONTINENT_ZH = {
   Australia: '大洋洲', Oceania: '大洋洲',
 }
 
-// 全部机房按大洲分组，支持按中文名/城市/id 搜索
-function regionOptions(regions, filter = '') {
-  const f = (filter || '').trim().toLowerCase()
-  const groups = new Map()
-  for (const r of regions || []) {
-    const label = regionLabel(r.id, r.city, r.country)
-    if (f && !`${r.id} ${label} ${r.city || ''} ${r.country || ''}`.toLowerCase().includes(f)) continue
-    const c = r.continent || '其他'
-    if (!groups.has(c)) groups.set(c, [])
-    groups.get(c).push({ ...r, label })
-  }
-  return [...groups.entries()].map(([c, items]) =>
-    `<optgroup label="${esc(CONTINENT_ZH[c] || c)}">${items.map((r) => `<option value="${esc(r.id)}">${esc(r.label)} · ${esc(r.id)}</option>`).join('')}</optgroup>`
-  ).join('')
-}
+// 全部机房按大洲分组（融合式下拉在 openCreate 内联渲染）
 
 function toast(msg, bad = false) {
   const el = document.createElement('div')
@@ -163,16 +147,10 @@ function navigate(r) {
   render()
 }
 
-const ICONS = {
-  instances: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
-  accounts: '<circle cx="8" cy="8" r="4"/><path d="M11.5 11.5 20 20M16 16l2.5-2.5M13.5 13.5 16 16"/>',
-  tasks: '<path d="M3 12h4l3 8 4-16 3 8h4"/>',
-  events: '<path d="M18 8a6 6 0 1 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10.5 21a2 2 0 0 0 3 0"/>',
-  users: '<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M16 5a3.5 3.5 0 0 1 0 7M18.5 20c0-2.5-1-4.5-2.5-5.5"/>',
-}
-
-function icon(name) {
-  return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ''}</svg>`
+// Reicon 图标（icons.js 提供 window.REICON，24×24 viewBox / 18px 视觉重量 / 1.5px 描边 / currentColor）
+function icon(name, size = 18) {
+  const g = (window.REICON || {})[name] || ''
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" aria-hidden="true">${g}</svg>`
 }
 
 function shell(body) {
@@ -181,15 +159,18 @@ function shell(body) {
     ['instances', '实例'], ['accounts', '账号'], ['tasks', '任务'], ['events', '事件'],
     ...(S.me && S.me.perms.includes('admin') ? [['users', '用户']] : []),
   ]
+  const NAV_ICON = { instances: 'Server', accounts: 'Key', tasks: 'Activity', events: 'Bell', users: 'User' }
   return `
     <aside class="sidebar">
-      <div class="side-brand"><span class="live-dot"></span><div>Vultr 面板</div></div>
-      <nav class="side-nav">${nav.map(([k, t]) => `<a href="#/${k}" class="${r === k ? 'active' : ''}">${icon(k)}<span>${t}</span></a>`).join('')}</nav>
+      <div class="side-brand">Vultr 面板</div>
+      <nav class="side-nav">${nav.map(([k, t]) => `<a href="#/${k}" class="${r === k ? 'active' : ''}">${icon(NAV_ICON[k])}<span>${t}</span></a>`).join('')}</nav>
       <div class="side-foot">
         <div class="who">${esc(S.me.username)} <span>· ${esc(S.me.groupName)}</span></div>
-        <button data-act="theme-toggle" title="切换白天/夜间">${document.documentElement.dataset.theme === 'light' ? '夜间' : '白天'}</button>
-        <button data-act="change-password">修改密码</button>
-        <button data-act="logout">退出</button>
+        <div class="foot-btns">
+          <button class="foot-btn" data-act="theme-toggle" title="切换白天/夜间">${icon(document.documentElement.dataset.theme === 'light' ? 'Moon' : 'Sun')}</button>
+          <button class="foot-btn" data-act="change-password" title="修改密码">${icon('Key')}</button>
+          <button class="foot-btn" data-act="logout" title="退出登录">${icon('Logout')}</button>
+        </div>
       </div>
     </aside>
     <div class="main"><main class="page" id="page-body">${body}</main></div>`
@@ -200,6 +181,9 @@ function shell(body) {
 function openModal(html, onMount) {
   modalRoot._onConfirm = null
   modalRoot.innerHTML = `<div class="overlay" data-act="overlay-close"><div class="modal" data-stop="1">${html}</div></div>`
+  document.documentElement.classList.add('modal-open') // 锁背景页面滚动（class + 内联双保险）
+  document.body.style.overflow = 'hidden'
+  document.documentElement.style.overflow = 'hidden'
   const overlay = modalRoot.querySelector('.overlay')
   overlay.addEventListener('click', (e) => { if (e.target === overlay) closeModal() })
   if (onMount) onMount(modalRoot.querySelector('.modal'))
@@ -209,7 +193,12 @@ function openModalWide(html, onMount) {
   const m = modalRoot.querySelector('.modal')
   if (m) m.classList.add('wide')
 }
-function closeModal() { modalRoot.innerHTML = '' }
+function closeModal() {
+  modalRoot.innerHTML = ''
+  document.documentElement.classList.remove('modal-open')
+  document.body.style.overflow = ''
+  document.documentElement.style.overflow = ''
+}
 
 function confirmDialog({ title, message, confirmText = '确认', danger = false }, onConfirm) {
   openModal(`
@@ -237,31 +226,12 @@ async function copyText(text) {
 function renderLogin() {
   app.innerHTML = `
     <div class="login-wrap">
-      <div class="login-left">
-        <div class="login-brand"><span class="live-dot"></span>Vultr 面板</div>
-        <h1>登录运维工作台</h1>
+      <div class="login-card">
+        <div class="login-brand">Vultr 面板</div>
+        <h1>登录</h1>
         <div class="field"><label>用户名</label><input class="input" id="login-user" autocomplete="username" autofocus /></div>
         <div class="field"><label>密码</label><input class="input" id="login-pass" type="password" autocomplete="current-password" /></div>
         <button class="btn btn-primary" data-act="login">登录</button>
-        <div class="login-note">API Key 以 AES-256-GCM 加密保存在本机，只回显尾 4 位。</div>
-        <button class="btn-link theme-link" data-act="theme-toggle">${document.documentElement.dataset.theme === 'light' ? '切换到夜间' : '切换到白天'}</button>
-      </div>
-      <div class="login-right">
-        <div class="login-console">
-          <div class="lc-head"><span class="live-dot"></span><span>实例状态</span><span class="lc-tag">实时</span></div>
-          <div class="lc-table">
-            <div class="lc-row lc-th"><span>实例</span><span>状态</span><span>地区</span><span>公网 IP</span></div>
-            <div class="lc-row"><span>tokyo-prod-01</span><span class="st ok">运行中</span><span>东京</span><span class="mono">45.32.118.21</span></div>
-            <div class="lc-row"><span>sgp-backup-01</span><span class="st">已关机</span><span>新加坡</span><span class="mono">139.180.201.7</span></div>
-            <div class="lc-row"><span>fra-edge-02</span><span class="st warn">创建中</span><span>法兰克福</span><span class="mono">—</span></div>
-          </div>
-          <div class="lc-foot">
-            <div><b>2</b><span>账号</span></div>
-            <div><b>2</b><span>运行中</span></div>
-            <div><b class="mono">$300.00</b><span>可用额度</span></div>
-          </div>
-        </div>
-        <div class="login-caption"><span class="live-dot"></span><div>实例在线状态实时可见</div></div>
       </div>
     </div>`
   const pass = document.getElementById('login-pass')
@@ -283,11 +253,11 @@ async function doLogin() {
 function statusPill(i) {
   const s = (i.status || '').toLowerCase()
   const p = (i.powerStatus || '').toLowerCase()
-  if (s === 'active' && p === 'running') return '<span class="st ok">运行中</span>'
-  if (s === 'pending' || p === 'starting') return '<span class="st warn">创建中</span>'
-  if (p === 'stopped') return '<span class="st">已关机</span>'
-  if (s === 'resizing' || s === 'restoring') return `<span class="st accent">${esc(s)}</span>`
-  return `<span class="st">${esc(i.powerStatus || i.status || '未知')}</span>`
+  if (s === 'active' && p === 'running') return '<span class="pill ok">运行中</span>'
+  if (s === 'pending' || p === 'starting') return '<span class="pill warn">创建中</span>'
+  if (p === 'stopped') return '<span class="pill">已关机</span>'
+  if (s === 'resizing' || s === 'restoring') return `<span class="pill accent">${esc(s)}</span>`
+  return `<span class="pill">${esc(i.powerStatus || i.status || '未知')}</span>`
 }
 
 function instanceTable(rows) {
@@ -396,10 +366,6 @@ async function loadInstances(silent = false) {
       </div>
     </div>
     ${S.instances.length ? statsHtml() : ''}
-    <div class="notice">
-      <strong>计费提醒</strong> · halt 不停计费，只有删除才停，预估月费用按全部实例计算。<br />
-      <strong>401</strong> · 检查 Vultr 后台 API Access Control 是否放行面板出口 IP。
-    </div>
     ${S.keys.length ? `
       <div class="toolbar">
         <input class="input" id="inst-search" placeholder="搜索标签 / IP / 地区 / 套餐 / 系统" value="${esc(f.text)}" />
@@ -454,8 +420,14 @@ async function openCreate() {
     <div class="grid-2">
       <div class="field"><label>Vultr 账号</label><select class="select" id="f-key">${S.keys.map((k) => `<option value="${esc(k.id)}">${esc(k.label)} · ****${esc(k.tail)}</option>`).join('')}</select></div>
       <div class="field"><label>地区</label>
-        <input class="input" id="f-region-search" placeholder="搜索更多地区：东京 / nrt / 新加坡 / 法兰克福…" style="margin-bottom:12px" />
-        <select class="select" id="f-region">${regionOptions(S.options.regions)}</select></div>
+        <div class="dd" id="f-region-dd">
+          <button class="dd-trigger" type="button" data-act="region-dd-toggle"><span id="f-region-label">请选择地区</span></button>
+          <input type="hidden" id="f-region" />
+          <div class="dd-panel" id="f-region-panel">
+            <input class="input dd-search" id="f-region-search" placeholder="搜索：东京 / nrt / 新加坡…" />
+            <div class="dd-list" id="f-region-list"></div>
+          </div>
+        </div></div>
     </div>
     <div class="grid-2">
       <div class="field"><label>套餐</label><select class="select" id="f-plan"></select>
@@ -466,16 +438,13 @@ async function openCreate() {
       <div class="field"><label>标签</label><input class="input" id="f-label" value="vultr-panel" /></div>
       <div class="field"><label>主机名</label><input class="input" id="f-host" placeholder="留空则由 Vultr 生成" /></div>
     </div>
-    <div class="grid-2">
-      <div class="field"><label>SSH 公钥（可选）</label><select class="select" id="f-ssh"><option value="">不注入</option>${S.options.sshKeys.map((k) => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join('')}</select></div>
-      <div class="field"><label>Startup Script（可选）</label><select class="select" id="f-script"><option value="">不使用</option>${S.options.startupScripts.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}</select></div>
-    </div>
     <div class="field"><label>开机脚本 / cloud-init user_data</label>
       <textarea class="textarea" id="f-userdata" placeholder="#cloud-config&#10;# 或 #!/bin/bash 脚本，创建时由 cloud-init 执行"></textarea>
     </div>
-    <label class="check"><input type="checkbox" id="f-savescript" checked /><span>保存此脚本到该实例（重建时自动复用）</span></label>
-    <label class="check"><input type="checkbox" id="f-firewall" /><span>自动绑定「允许全部端口」防火墙组<span class="hint">尽力而为，失败不阻塞开机</span></span></label>
-    <label class="check"><input type="checkbox" id="f-ipv6" checked /><span>启用 IPv6（默认开启）</span></label>
+    <div class="grid-3">
+      <label class="check"><input type="checkbox" id="f-savescript" checked /><span>保存此脚本到该实例（重建时自动复用）</span></label>
+      <label class="check"><input type="checkbox" id="f-ipv6" checked /><span>启用 IPv6（默认开启）</span></label>
+    </div>
     <div class="modal-foot">
       <button class="btn" data-act="modal-close">取消</button>
       <button class="btn btn-primary" data-act="create-submit">创建并等待就绪</button>
@@ -483,19 +452,49 @@ async function openCreate() {
     const region = m.querySelector('#f-region')
     const plan = m.querySelector('#f-plan')
     const all = m.querySelector('#f-allplans')
-    const rs = m.querySelector('#f-region-search')
     const redraw = () => {
       plan.innerHTML = planOptions(region.value, all.checked) || '<option value="">该地区无匹配套餐，请勾选「显示全部套餐」</option>'
     }
     redraw()
-    region.addEventListener('change', redraw)
     all.addEventListener('change', redraw)
-    rs.addEventListener('input', () => {
-      const cur = region.value
-      region.innerHTML = regionOptions(S.options.regions, rs.value)
-      if ([...region.options].some((o) => o.value === cur)) region.value = cur
+    // 融合式地区下拉：trigger + 内嵌搜索 + 分组列表
+    const dd = m.querySelector('#f-region-dd')
+    const trigger = m.querySelector('[data-act="region-dd-toggle"]')
+    const panel = m.querySelector('#f-region-panel')
+    const list = m.querySelector('#f-region-list')
+    const search = m.querySelector('#f-region-search')
+    const labelEl = m.querySelector('#f-region-label')
+    const renderList = () => {
+      const f = (search.value || '').trim().toLowerCase()
+      const groups = new Map()
+      for (const r of S.options.regions || []) {
+        const label = regionLabel(r.id, r.city, r.country)
+        if (f && !`${r.id} ${label} ${r.city || ''} ${r.country || ''}`.toLowerCase().includes(f)) continue
+        const c = r.continent || '其他'
+        if (!groups.has(c)) groups.set(c, [])
+        groups.get(c).push(r)
+      }
+      list.innerHTML = [...groups.entries()].map(([c, items]) =>
+        `<div class="dd-group">${esc(CONTINENT_ZH[c] || c)}</div>` +
+        items.map((r) => {
+          const lb = regionLabel(r.id, r.city, r.country)
+          return `<button class="dd-item" data-id="${esc(r.id)}" data-label="${esc(lb)}">${esc(lb)} · ${esc(r.id)}</button>`
+        }).join('')
+      ).join('') || '<div class="dd-empty">无匹配地区</div>'
+    }
+    const openPanel = () => { renderList(); search.value = ''; panel.classList.add('open'); setTimeout(() => search.focus(), 0) }
+    const closePanel = () => panel.classList.remove('open')
+    trigger.addEventListener('click', (e) => { e.stopPropagation(); panel.classList.contains('open') ? closePanel() : openPanel() })
+    list.addEventListener('click', (e) => {
+      const btn = e.target.closest('.dd-item')
+      if (!btn) return
+      region.value = btn.dataset.id
+      labelEl.textContent = btn.dataset.label
+      closePanel()
       redraw()
     })
+    search.addEventListener('input', renderList)
+    document.addEventListener('click', (e) => { if (!dd.contains(e.target)) closePanel() })
   })
 }
 
@@ -507,11 +506,8 @@ async function submitCreate() {
     requestId: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + '-' + Math.random()),
     keyId: g('f-key'), region: g('f-region'), plan: g('f-plan'), os_id: Number(g('f-os')),
     label: g('f-label'), hostname: g('f-host'),
-    sshkey_id: g('f-ssh') ? [g('f-ssh')] : [],
-    script_id: g('f-script'),
     user_data: document.getElementById('f-userdata').value,
     saveScript: document.getElementById('f-savescript').checked,
-    allowAllFirewall: document.getElementById('f-firewall').checked,
     enable_ipv6: document.getElementById('f-ipv6').checked,
   }
   if (!payload.plan) { toast('所选地区没有可用套餐，请勾选「显示全部套餐」', true); return }
@@ -566,7 +562,6 @@ async function openScript(id) {
     const d = await api('GET', `/api/instances/${encodeURIComponent(id)}/script`)
     openModal(`
       <h2>开机脚本</h2>
-      <div class="notice">重建时会把这段 user_data 带给新实例。</div>
       <div class="field"><textarea class="textarea" id="s-text" placeholder="#cloud-config">${esc(d.script)}</textarea></div>
       <div class="modal-foot"><button class="btn" data-act="modal-close">取消</button><button class="btn btn-primary" data-act="script-save" data-id="${esc(id)}">保存</button></div>`)
   } catch (e) { toast(e.message, true) }
@@ -578,7 +573,7 @@ async function openPassword(id) {
     openModal(`
       <h2>初始 root 密码</h2>
       ${d.password
-        ? `<div class="notice"><span class="mono" style="font-size:16px">${esc(d.password)}</span><br /><br />密码加密保存在面板数据库，仅此处解密展示。建议改用 SSH 公钥登录。</div>
+        ? `<div class="notice"><span class="mono" style="font-size:16px">${esc(d.password)}</span></div>
            <div class="modal-foot"><button class="btn" data-act="copy" data-text="${esc(d.password)}">复制密码</button><button class="btn btn-primary" data-act="modal-close">关闭</button></div>`
         : `<div class="empty">${esc(d.note || '未保存初始密码')}</div><div class="modal-foot"><button class="btn" data-act="modal-close">关闭</button></div>`}
     `)
@@ -719,7 +714,7 @@ async function loadAccounts() {
 
   body.innerHTML = `
     <div class="page-head"><h1>账号状态</h1><div class="page-actions"><button class="btn" data-act="health-refresh">检测全部</button><button class="btn btn-primary" data-act="key-add-open">添加 API Key</button></div></div>
-    <div class="notice"><strong>可用额度 = -balance - pending_charges</strong>，balance 为负数是信用额度不是欠费。调用 API 前需把面板出口 IP 加进 Vultr API Access Control，否则全部 401。API Key 只存后端、只回显尾 4 位。</div>
+    <div class="notice">调用 API 前需把面板出口 IP 加进 Vultr 后台的 API Access Control，否则会全部 401。</div>
     <div class="rows">${S.keys.map((k) => {
       const h = hmap.get(k.id)
       return `<div class="row-item">
@@ -736,7 +731,6 @@ async function loadAccounts() {
 
     <div class="page-head" style="margin-top:64px"><h1>账号组（故障自动替换）</h1>
       <div class="page-actions"><button class="btn btn-primary" data-act="group-new">新建账号组</button></div></div>
-    <div class="notice">组内账号凭证失效（401/403）或可用额度低于阈值时，面板用组里预填的配置在另一可用账号上重建实例并删除旧机。替换后账号被隔离，需人工重置。同一时间只跑一个替换任务。</div>
     <div class="rows">${groupsHtml || '<div class="empty">还没有账号组。至少 2 个账号才能组建</div>'}</div>`
 }
 
@@ -779,7 +773,6 @@ async function openSelfHeal(id) {
     const c = await api('GET', `/api/instances/${encodeURIComponent(id)}/self-heal`)
     openModalWide(`
       <h2>被墙自愈 · ${esc(c.label || id)}</h2>
-      <div class="notice">从观测点对公网 IP 的指定端口做 tcping：连续失败达阈值后自动删机重建换 IP。重建磁盘数据丢失，有每日上限。默认走国内 ipcheck API（api.24kplus.com/ipcheck）；如需改用其它探测方式，请设置全局环境变量 PANEL_SELF_HEAL_PROBE。</div>
       <label class="check"><input type="checkbox" id="h-enabled" ${c.enabled ? 'checked' : ''} /><span>启用该实例的被墙自愈</span></label>
       <div class="grid-2">
         <div class="field"><label>检测端口</label><input class="input" id="h-port" type="number" value="${esc(c.port)}" /></div>
@@ -879,7 +872,6 @@ async function loadEvents() {
   if (!body) return
   body.innerHTML = `
     <div class="page-head"><h1>事件</h1><div class="page-actions"><button class="btn" data-act="events-refresh">刷新</button></div></div>
-    <div class="notice">自愈、账号组替换、删机重建的关键步骤都会记录；删除旧实例失败、达到每日重建上限等需人工处理的情况以警告标出。</div>
     ${S.events.length ? `<div class="rows">${S.events.map((e) => `
       <div class="row-item"><div class="grow">
         <div class="title">${esc(e.message)}</div>
@@ -900,7 +892,6 @@ async function loadUsers() {
   body.innerHTML = `
     <div class="page-head"><h1>用户</h1>
       <div class="page-actions"><button class="btn btn-primary" data-act="user-add-open">新建用户</button></div></div>
-    <div class="notice">权限：view=查看 · power=电源 · create=创建/删除 · script=脚本 · admin=管理</div>
     <div class="rows">${S.users.map((u) => `
       <div class="row-item">
         <div class="grow"><div class="title">${esc(u.username)}</div>
@@ -908,7 +899,10 @@ async function loadUsers() {
         <select class="select" style="width:160px" data-act="user-group" data-id="${esc(u.id)}">
           ${S.groups.map((g) => `<option value="${esc(g.id)}" ${g.id === u.groupId ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}
         </select>
-        ${u.id !== S.me.id ? `<div class="row-actions"><button class="btn btn-sm btn-danger" data-act="user-delete" data-id="${esc(u.id)}">删除</button></div>` : ''}
+        ${u.id !== S.me.id ? `<div class="row-actions">
+          <button class="btn btn-sm" data-act="user-edit" data-id="${esc(u.id)}">编辑</button>
+          <button class="btn btn-sm btn-danger" data-act="user-delete" data-id="${esc(u.id)}">删除</button>
+        </div>` : ''}
       </div>`).join('')}</div>`
 }
 
@@ -921,6 +915,17 @@ function openUserModal() {
     </div>
     <div class="field" style="max-width:280px"><label>权限组</label><select class="select" id="u-group">${S.groups.map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}</select></div>
     <div class="modal-foot"><button class="btn" data-act="modal-close">取消</button><button class="btn btn-primary" data-act="user-add">创建</button></div>`)
+}
+
+function openUserEditModal(id) {
+  const u = S.users.find((x) => x.id === id)
+  if (!u) return
+  openModal(`
+    <h2>编辑用户</h2>
+    <div class="field"><label>用户名</label><input class="input" id="ue-name" value="${esc(u.username)}" disabled /></div>
+    <div class="field"><label>新密码（留空则不修改）</label><input class="input" id="ue-pass" type="password" /></div>
+    <div class="field" style="max-width:280px"><label>权限组</label><select class="select" id="ue-group">${S.groups.map((g) => `<option value="${esc(g.id)}" ${g.id === u.groupId ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></div>
+    <div class="modal-foot"><button class="btn" data-act="modal-close">取消</button><button class="btn btn-primary" data-act="user-edit-save" data-id="${esc(id)}">保存</button></div>`)
 }
 
 function changePasswordModal() {
@@ -961,7 +966,6 @@ document.addEventListener('click', async (e) => {
       case 'inst-halt': return powerAction('halt', id)
       case 'inst-reboot': return powerAction('reboot', id)
       case 'inst-manage': return openManage(id)
-      case 'inst-ssh': { const i = S.instances.find((x) => x.id === id); return i && i.sshCommand ? copyText(i.sshCommand) : toast('该实例暂无公网 IP', true) }
       case 'inst-password': return openPassword(id)
       case 'inst-script': return openScript(id)
       case 'script-save': {
@@ -1031,6 +1035,18 @@ document.addEventListener('click', async (e) => {
           groupId: document.getElementById('u-group').value,
         })
         toast('用户已创建'); loadUsers(); return
+      }
+      case 'user-edit': return openUserEditModal(el.dataset.id)
+      case 'user-edit-save': {
+        const pass = document.getElementById('ue-pass')?.value || ''
+        const groupId = document.getElementById('ue-group')?.value || ''
+        try {
+          await api('PATCH', `/api/users/${el.dataset.id}`, pass ? { password: pass, groupId } : { groupId })
+          toast('已保存')
+          closeModal()
+          loadUsers()
+        } catch (e) { toast(e.message, true) }
+        return
       }
       case 'user-delete': {
         confirmDialog({ title: '删除用户', danger: true, confirmText: '删除', message: '该用户及其绑定的 API Key 会一并从面板移除。' }, async () => {

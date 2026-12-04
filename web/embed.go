@@ -4,5 +4,5 @@ package web
 
 import "embed"
 
-//go:embed index.html app.js style.css fonts/geist.woff2
+//go:embed index.html app.js style.css icons.js fonts/geist.woff2
 var FS embed.FS
