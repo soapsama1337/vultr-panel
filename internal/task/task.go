@@ -467,6 +467,112 @@ func (m *Manager) NewRebuildTask(keyID, label, oldID string, overrides map[strin
 	return t
 }
 
+// NewRecreateTask 创建一个「外部删除后自动重建」任务并启动：
+// 旧实例已不在 Vultr（被外部删除），用本地保存的配置原样重建一个新实例，
+// 开机脚本 / 自愈配置 / DDNS 配置全部迁移到新实例。绝不能再删旧实例（已不存在）。
+func (m *Manager) NewRecreateTask(keyID, label, oldID string) *Task {
+	t := m.newTask(keyID, label)
+	for _, l := range []string{"以保存配置重建实例", "等待实例就绪"} {
+		m.pendingStep(t, l)
+	}
+	m.RunRecreate(t, oldID)
+	return t
+}
+
+// buildRecreatePayload 从缓存实例 + 保存的开机脚本还原创建参数（一模一样重建）。
+func buildRecreatePayload(old vultr.Instance, script string) map[string]any {
+	payload := map[string]any{
+		"region":           old.Region,
+		"plan":             old.Plan,
+		"os_id":            old.OsID,
+		"label":            old.Label,
+		"hostname":         old.Hostname,
+		"tags":             old.Tags,
+		"activation_email": false,
+	}
+	if script != "" {
+		payload["user_data"] = base64.StdEncoding.EncodeToString([]byte(script))
+	}
+	// IPv6 重建保留：上游 features 含 "ipv6" 时回传 enable_ipv6，避免重建后丢 IPv6
+	if slices.Contains(old.Features, "ipv6") {
+		payload["enable_ipv6"] = true
+	}
+	return payload
+}
+
+func (m *Manager) RunRecreate(t *Task, oldID string) {
+	go m.runRecreate(t, oldID)
+}
+
+func (m *Manager) runRecreate(t *Task, oldID string) {
+	d := m.deps
+	client := d.NewClient(t.KeyID)
+
+	var old vultr.Instance
+	cache := d.Store.GetCache(t.KeyID)
+	found := false
+	if cache != nil {
+		for _, x := range cache.Instances {
+			if x.ID == oldID {
+				old = storeToVultr(x)
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		m.failRecreate(t, fmt.Errorf("本地缓存里没有实例 %s，无法还原配置", oldID))
+		return
+	}
+	script := d.Store.GetScript(oldID)
+
+	m.step(t, "以保存配置重建实例", "running", "")
+	payload := buildRecreatePayload(old, script)
+	createdRaw, err := client.CreateInstance(payload)
+	if err != nil {
+		m.failRecreate(t, err)
+		return
+	}
+	created := vultr.NormalizeMap(createdRaw)
+	m.step(t, "以保存配置重建实例", "ok", created.ID)
+	if created.DefaultPassword != "" {
+		d.Store.SetPassword(created.ID, created.DefaultPassword)
+	}
+	d.Store.SetPassword(oldID, "") // 旧实例已不存在，清掉残留密码记录
+
+	final, err := m.waitReady(client, created.ID, t)
+	if err != nil {
+		m.failRecreate(t, err)
+		return
+	}
+	d.Store.MoveScript(oldID, created.ID)
+	d.Store.MoveSelfHeal(oldID, created.ID)
+	d.Store.MoveDDNS(oldID, created.ID)
+	// 从缓存移除旧实例、加入新实例
+	if cache := d.Store.GetCache(t.KeyID); cache != nil {
+		var list []store.Instance
+		for _, x := range cache.Instances {
+			if x.ID != oldID {
+				list = append(list, x)
+			}
+		}
+		public := vultr.PublicInstance(final, t.KeyID, "", d.SSHPort, d.Store.GetPassword(created.ID) != "")
+		list = append([]store.Instance{public}, list...)
+		d.Store.SetCache(t.KeyID, list)
+	}
+	// 重建换 IP：DDNS 记录立即同步（不等监测周期）
+	if d.SyncDDNS != nil {
+		d.SyncDDNS(created.ID)
+	}
+	m.finishCreate(t, client, final)
+}
+
+func (m *Manager) failRecreate(t *Task, err error) {
+	t.setFinal("failed", err.Error(), "", "", "")
+	m.deps.Store.AddEvent("recreate", "error",
+		fmt.Sprintf("%s 失败：%s", t.Label, err.Error()))
+}
+
 // storeToVultr 把缓存实例转成 vultr 实例（重建时读配置用）。
 func storeToVultr(x store.Instance) vultr.Instance {
 	return vultr.Instance{

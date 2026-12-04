@@ -50,7 +50,7 @@ func newHarness(t *testing.T) *harness {
 		t.Fatalf("初始化服务失败: %v", err)
 	}
 	// 启动后台监测（tick 1.5s）：账号替换（赠金耗尽/过期）等自动路径可测
-	srv.StartMonitor(1500)
+	srv.StartMonitor(1500, 1500) // guard 1.5s：实例守护（外部删除自动重建）可测
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

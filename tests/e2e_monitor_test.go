@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -237,6 +238,105 @@ func TestE2EMonitor(t *testing.T) {
 	if !hasReplace || !hasSelfHeal {
 		t.Errorf("事件日志已记录替换与自愈失败: replace=%v self-heal=%v", hasReplace, hasSelfHeal)
 	}
+}
+
+func TestE2EInstanceGuard(t *testing.T) {
+	t.Log("=== 实例守护：外部删除自动重建 离线测试 ===")
+	h := newHarness(t)
+	h.login()
+
+	// ---- 面板创建实例（保存开机脚本）----
+	tok := h.call("POST", "/api/account/tokens", map[string]any{"label": "账号A", "apiKey": "MOCK-A-TOKEN"})
+	h.call("POST", "/api/instances/refresh", nil)
+	create := h.call("POST", "/api/account/instances", map[string]any{
+		"keyId": tok["id"], "region": "nrt", "plan": "vc2-1c-2gb", "os_id": float64(1743),
+		"label": "守护实例", "hostname": "guard-host", "tags": []string{"keep"},
+		"saveScript": true, "requestId": "guard-create-1",
+	})
+	task := h.waitTask(create["taskId"].(string), "创建守护实例")
+	oldID, _ := task["instanceId"].(string)
+	if oldID == "" {
+		t.Fatal("创建实例失败")
+	}
+
+	// 确认缓存里已有该实例（守护的数据源）
+	list0 := instList(h.call("GET", "/api/instances", nil))
+	if !hasInstance(list0, oldID) {
+		t.Fatal("创建后实例列表缺少该实例，守护无数据可重建")
+	}
+
+	// 保存开机脚本 + DDNS 配置（重建后应迁移到新实例）
+	h.call("PUT", "/api/instances/"+oldID+"/script", map[string]string{"script": "#!/bin/bash\necho guard"})
+	h.call("PUT", "/api/cf", map[string]any{"email": "cf@example.com", "key": "cf-key"})
+	h.call("PUT", "/api/instances/"+oldID+"/ddns", map[string]any{"enabled": true, "zoneId": "zone-1", "hostname": "guard.example.com"})
+
+	// ---- 模拟外部删除：直接打 mock 的 DELETE（面板缓存不动）----
+	delReq, _ := http.NewRequest("DELETE", h.mockBase+"/instances/"+oldID, nil)
+	delReq.Header.Set("Authorization", "Bearer MOCK-A-TOKEN")
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil || (delResp.StatusCode != 200 && delResp.StatusCode != 204) {
+		t.Fatalf("模拟外部删除失败: err=%v status=%d", err, statusOf(delResp))
+	}
+
+	// ---- 守护循环（1.5s 一轮）检测到消失 → 自动重建 ----
+	if !h.waitEvent(func(ev map[string]any) bool {
+		return ev["type"] == "recreate"
+	}, 30*time.Second) {
+		t.Fatal("外部删除后未触发自动重建（事件日志无 recreate）")
+	}
+
+	// ---- 新实例出现：同 label / 同 tags / 脚本迁移 / DDNS 迁移 ----
+	deadline := time.Now().Add(30 * time.Second)
+	var newID string
+	for time.Now().Before(deadline) {
+		list := instList(h.call("GET", "/api/instances", nil))
+		if !hasInstance(list, oldID) {
+			for _, item := range list {
+				if inst, ok := item.(map[string]any); ok && inst["label"] == "守护实例" {
+					newID, _ = inst["id"].(string)
+					break
+				}
+			}
+			if newID != "" {
+				break
+			}
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if newID == "" || newID == oldID {
+		t.Fatalf("自动重建失败：新实例未出现（old=%s new=%s）", oldID, newID)
+	}
+
+	if sc := h.call("GET", "/api/instances/"+newID+"/script", nil); sc["script"] != "#!/bin/bash\necho guard" {
+		t.Errorf("重建后开机脚本未迁移: %v", sc)
+	}
+	ddns := h.call("GET", "/api/instances/"+newID+"/ddns", nil)
+	if ddns["zoneId"] != "zone-1" || ddns["hostname"] != "guard.example.com" {
+		t.Errorf("重建后 DDNS 配置未迁移: %v", ddns)
+	}
+}
+
+func instList(v map[string]any) []any {
+	if l, ok := v["instances"].([]any); ok {
+		return l
+	}
+	return nil
+}
+
+func hasInstance(list []any, id string) bool {
+	for _, item := range list {
+		if inst, ok := item.(map[string]any); ok && inst["id"] == id {
+			return true
+		}
+	}
+	return false
+}
+
+func statusOf(r *http.Response) int {
+	if r == nil {
+		return 0
+	}
+	return r.StatusCode
 }
 
 func findHealth(health []any, keyID string) map[string]any {

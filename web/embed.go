@@ -1,8 +1,9 @@
-// Package web 内嵌前端静态资源，编译进单二进制。
-// 新增静态资源时记得加进下面的 embed 列表。
 package web
 
 import "embed"
 
-//go:embed index.html app.js style.css icons.js fonts/geist.woff2
+// 构建产物由 Vite 输出到 web/dist（见 web/package.json 的 build 脚本）。
+// 编译 Go 二进制前需先执行：cd web && npm install && npm run build
+//
+//go:embed all:dist
 var FS embed.FS

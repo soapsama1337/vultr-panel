@@ -74,6 +74,8 @@ type Deps struct {
 	GetInstance       func(keyID, instanceID string) *vultr.Instance
 	ListInstancesLive func(keyID string) ([]vultr.Instance, error)
 	RebuildInstance   func(keyID, instanceID, reason string) string
+	// RecreateInstance 用保存的配置重建被外部删除的实例（返回新实例 ID）。
+	RecreateInstance func(keyID, instanceID, reason string) string
 	// SelfHealProbe 是全局探测接口（PANEL_SELF_HEAL_PROBE），空 = probe.DefaultBlockCheckAPI。
 	SelfHealProbe string
 	// MonthlyBurn 返回账号当前实例的预估月费（赠金消耗自估用）；nil = 不折算。
@@ -82,6 +84,10 @@ type Deps struct {
 	APIBase string
 }
 
+// recreatingInProgressTTL 重建中标记的存活期：创建 + 就绪等待最长约 12 分钟，
+// 15 分钟未清除则允许重试（首次尝试失败时不要永久放弃）。
+const recreatingInProgressTTL = 15 * time.Minute
+
 // Monitor 被墙自愈 + 账号替换（替代 Token）的后台监测器。
 type Monitor struct {
 	deps      Deps
@@ -89,10 +95,13 @@ type Monitor struct {
 	ticking   bool
 	replaceMu sync.Mutex
 	replacing map[string]bool
+	// recreating 记录正在自动重建的实例（key=实例 ID，value=开始时间），
+	// 防止同一实例并发重复重建；TTL 后允许重试。
+	recreating map[string]int64
 }
 
 func New(d Deps) *Monitor {
-	return &Monitor{deps: d, replacing: map[string]bool{}}
+	return &Monitor{deps: d, replacing: map[string]bool{}, recreating: map[string]int64{}}
 }
 
 // keyLabelOf 账号显示名。
@@ -887,8 +896,8 @@ func (m *Monitor) safe(fn func()) {
 	fn()
 }
 
-// Start 启动监测循环，intervalMs 为扫描周期。
-func (m *Monitor) Start(intervalMs int) {
+// Start 启动监测循环，intervalMs 为扫描周期，guardMs 为实例守护周期（默认 60s）。
+func (m *Monitor) Start(intervalMs, guardMs int) {
 	go func() {
 		m.Tick() // 启动后先跑一轮，不用等第一个周期
 		ticker := time.NewTicker(time.Duration(intervalMs) * time.Millisecond)
@@ -896,6 +905,63 @@ func (m *Monitor) Start(intervalMs int) {
 			m.Tick()
 		}
 	}()
+	if guardMs > 0 {
+		go func() {
+			m.guardTick() // 启动后先跑一轮
+			ticker := time.NewTicker(time.Duration(guardMs) * time.Millisecond)
+			for range ticker.C {
+				m.guardTick()
+			}
+		}()
+	}
+}
+
+// ---------- 实例守护（外部删除自动重建）----------
+
+// guardTick 每分钟拉一次各账号 live 实例列表：缓存里存在但 live 里消失的实例
+// = 被外部删除 → 自动用保存的配置重建（只有面板删除才会清缓存，不会触发）。
+// API 拉取失败时跳过整轮，绝不基于陈旧数据误重建。
+func (m *Monitor) guardTick() {
+	for _, k := range m.deps.Store.ListKeys("") {
+		live, err := m.deps.ListInstancesLive(k.ID)
+		if err != nil {
+			continue
+		}
+		liveIDs := make(map[string]bool, len(live))
+		for _, inst := range live {
+			liveIDs[inst.ID] = true
+		}
+		c := m.deps.Store.GetCache(k.ID)
+		if c == nil {
+			continue
+		}
+		for _, x := range c.Instances {
+			if liveIDs[x.ID] {
+				continue
+			}
+			m.mu.Lock()
+			if at, ok := m.recreating[x.ID]; ok && time.Since(time.UnixMilli(at)) < recreatingInProgressTTL {
+				m.mu.Unlock()
+				continue
+			}
+			m.recreating[x.ID] = time.Now().UnixMilli()
+			m.mu.Unlock()
+			go m.recreateOne(k.ID, x)
+		}
+	}
+}
+
+// recreateOne 自动重建一个被外部删除的实例：事件日志 + TG 通知 + 用保存配置重建。
+func (m *Monitor) recreateOne(keyID string, old store.Instance) {
+	label := fieldOr(map[string]any{"label": old.Label}, "label", old.ID)
+	m.deps.Store.AddEvent("recreate", "warn",
+		fmt.Sprintf("实例 %s（%s）已从账号列表消失（可能被外部删除），正在用保存配置自动重建", label, old.ID))
+	m.sendTG(fmt.Sprintf("实例 %s（%s）已被外部删除，已自动用保存配置重建", label, old.ID))
+	newID := m.deps.RecreateInstance(keyID, old.ID, "外部删除自动重建")
+	if newID != "" {
+		m.deps.Store.AddEvent("recreate", "info",
+			fmt.Sprintf("实例 %s 已自动重建为新实例 %s", label, newID))
+	}
 }
 
 // CheckInstanceNow 立即探测（可能触发重建）。

@@ -66,6 +66,7 @@ func New(cfg Config, st *store.Store) (*Server, error) {
 		GetInstance:       s.getInstanceLive,
 		ListInstancesLive: s.listInstancesLive,
 		RebuildInstance:   s.rebuildInstance,
+		RecreateInstance:  s.recreateInstance,
 
 		SelfHealProbe: selfHealProbe,
 		MonthlyBurn:   s.monthlyBurn,
@@ -81,8 +82,8 @@ func New(cfg Config, st *store.Store) (*Server, error) {
 }
 
 // StartMonitor 启动后台监测循环（PANEL_MONITOR=0 时不调用）。
-func (s *Server) StartMonitor(tickMs int) {
-	s.monitor.Start(tickMs)
+func (s *Server) StartMonitor(tickMs, guardMs int) {
+	s.monitor.Start(tickMs, guardMs)
 }
 
 func (s *Server) newClient(keyID string) *vultr.Client {
@@ -130,6 +131,22 @@ func (s *Server) listInstancesLive(keyID string) ([]vultr.Instance, error) {
 
 func (s *Server) rebuildInstance(keyID, instanceID, reason string) string {
 	t := s.tasks.NewRebuildTask(keyID, reason+" "+instanceID, instanceID, nil)
+	return t.ID
+}
+
+// recreateInstance 用保存的配置重建被外部删除的实例（旧实例已不在 Vultr）。
+func (s *Server) recreateInstance(keyID, instanceID, reason string) string {
+	c := s.store.GetCache(keyID)
+	label := instanceID
+	if c != nil {
+		for _, x := range c.Instances {
+			if x.ID == instanceID && x.Label != "" {
+				label = x.Label
+				break
+			}
+		}
+	}
+	t := s.tasks.NewRecreateTask(keyID, reason+" "+label, instanceID)
 	return t.ID
 }
 
@@ -917,8 +934,11 @@ func (s *Server) handleDeleteInstance(w http.ResponseWriter, r *http.Request) {
 		}
 		s.store.SetCache(keyID, list)
 	}
+	// 只有面板删除才真正删除：清掉按实例存的全部配置，避免孤儿数据
 	s.store.SetScript(inst.ID, "")
 	s.store.SetPassword(inst.ID, "")
+	s.store.DeleteDDNS(inst.ID)
+	s.store.DeleteSelfHeal(inst.ID)
 	writeJSON(w, 200, map[string]any{
 		"ok": true, "message": fmtMessage(inst.Label, inst.ID) + "已删除，计费停止",
 	})

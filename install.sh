@@ -42,6 +42,15 @@ else
   git -C "$DEST" pull --ff-only
 fi
 
+echo "编译前端（React + Vite，输出到 web/dist） ..."
+if command -v npm >/dev/null 2>&1; then
+  (cd "$DEST/web" && npm install --no-audit --no-fund && npm run build)
+else
+  echo "错误：没找到 npm。前端已改为 React 构建，需要 Node.js + npm。"
+  echo "  https://nodejs.org/ 下载安装，或用系统包管理器"
+  exit 1
+fi
+
 echo "编译面板（静态二进制，零运行时依赖） ..."
 (cd "$DEST" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o vultr-panel ./cmd/panel)
 

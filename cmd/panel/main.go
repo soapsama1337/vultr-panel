@@ -85,7 +85,8 @@ func main() {
 	// 后台监测：被墙自愈 + 账号组替换。设 PANEL_MONITOR=0 可关闭（调试用）
 	if os.Getenv("PANEL_MONITOR") != "0" {
 		tickMs := envInt("PANEL_MONITOR_TICK", 60000)
-		srv.StartMonitor(tickMs)
+		guardMs := envInt("PANEL_INSTANCE_TICK", 60000)
+		srv.StartMonitor(tickMs, guardMs)
 		log.Printf("后台监测已启动（被墙自愈 / 账号替换，tick=%dms）", tickMs)
 		if os.Getenv("PANEL_SELF_HEAL_PROBE") == "" {
 			log.Print("自愈探测方式：国内 ipcheck API（api.24kplus.com/ipcheck）。要改用其它探测接口，设置 PANEL_SELF_HEAL_PROBE（支持 {ip} {port} {ts} 占位）")

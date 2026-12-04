@@ -1,0 +1,190 @@
+import React, { useMemo, useState } from 'react'
+import { useApp } from '../store'
+import { api } from '../lib/api'
+import { Button, Input, Pill, Select, Stat } from '../components/ui'
+import { regionLabel } from '../lib/format'
+import type { Instance } from '../lib/types'
+
+function statusPill(i: Instance) {
+  const s = (i.status || '').toLowerCase()
+  const p = (i.powerStatus || '').toLowerCase()
+  if (s === 'active' && p === 'running') return <Pill ok>运行中</Pill>
+  if (s === 'pending' || p === 'starting') return <Pill warn>创建中</Pill>
+  if (p === 'stopped') return <Pill>已关机</Pill>
+  if (s === 'resizing' || s === 'restoring') return <Pill accent>{s}</Pill>
+  return <Pill>{i.powerStatus || i.status || '未知'}</Pill>
+}
+
+function InstanceTable({ rows }: { rows: Instance[] }) {
+  const { powerAction, openModal, confirm, pushToast, loadInstances } = useApp()
+  return (
+    <table>
+      <thead>
+        <tr>
+          <th style={{ width: '24%' }}>实例</th><th>状态</th><th>地区</th><th>套餐</th><th>系统</th><th>公网 IP</th>
+          <th style={{ textAlign: 'right' }}>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((i) => (
+          <tr key={i.id}>
+            <td>
+              <div className="cell-main">{i.label || i.id}</div>
+              <div className="cell-sub mono">{i.id}</div>
+            </td>
+            <td>
+              {statusPill(i)}
+              {i.stale && <div className="cell-sub">缓存数据</div>}
+            </td>
+            <td style={{ whiteSpace: 'nowrap' }}>
+              <div>{regionLabel(i.region, i.city, i.country)}</div>
+              <div className="cell-sub mono">{i.region}</div>
+            </td>
+            <td style={{ whiteSpace: 'nowrap' }}>
+              <div>{i.plan}</div>
+              <div className="cell-sub">{i.vcpuCount} vCPU · {i.ram} MB</div>
+            </td>
+            <td>{i.os}</td>
+            <td className="mono" style={{ whiteSpace: 'nowrap' }}>{i.mainIp || '—'}</td>
+            <td>
+              <div className="row-actions">
+                <Button variant="sm" onClick={() => powerAction('start', i.id)}>开机</Button>
+                <Button variant="sm" onClick={() => powerAction('halt', i.id)}>关机</Button>
+                <Button variant="sm" onClick={() => powerAction('reboot', i.id)}>重启</Button>
+                <Button variant="sm" onClick={() => openModal('manage', { id: i.id })}>管理</Button>
+                <Button variant="sm" onClick={() => askDelete(i)}>删除</Button>
+              </div>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+
+  function askDelete(i: Instance) {
+    confirm({
+      title: '删除实例',
+      danger: true,
+      confirmText: '确认删除',
+      message: `将永久删除 ${i.label || i.id} 及其磁盘数据。<br /><br /><strong>只有删除才会停止计费</strong>，关机仍然扣费。删除后请点击「刷新」更新列表。`,
+      onConfirm: async () => {
+        try {
+          const d = await api<{ message?: string }>('DELETE', `/api/instances/${encodeURIComponent(i.id)}`)
+          pushToast(d.message || '已删除')
+          loadInstances(true)
+        } catch (e) { pushToast((e as Error).message, true) }
+      },
+    })
+  }
+}
+
+export function Instances() {
+  const { keys, instances, options, filter, refresh, openModal } = useApp()
+  const [text, setText] = useState(filter.text)
+  const [status, setStatus] = useState(filter.status)
+
+  const filtered = useMemo(() => {
+    const t = text.trim().toLowerCase()
+    return instances.filter((i) => {
+      const running = i.status === 'active' && i.powerStatus === 'running'
+      const stopped = i.powerStatus === 'stopped'
+      const pending = (i.status || '').toLowerCase() === 'pending'
+      if (status === 'running' && !running) return false
+      if (status === 'stopped' && !stopped) return false
+      if (status === 'pending' && !pending) return false
+      if (!t) return true
+      return [i.label, i.id, i.mainIp, i.region, regionLabel(i.region, i.city, i.country), i.plan, i.os, i.keyLabel]
+        .join(' ').toLowerCase().includes(t)
+    })
+  }, [instances, text, status])
+
+  const monthlyCost = useMemo(() => {
+    const plans = (options && options.plans) || []
+    const map = new Map(plans.map((p) => [p.id, Number(p.price) || 0]))
+    let total = 0, unknown = 0
+    for (const i of instances) {
+      const p = map.get(i.plan || '')
+      if (p == null) unknown++
+      else total += p
+    }
+    return { total, unknown }
+  }, [instances, options])
+
+  const running = instances.filter((i) => i.status === 'active' && i.powerStatus === 'running').length
+
+  const groups = useMemo(() => {
+    const m = new Map<string, { label: string; rows: Instance[] }>()
+    for (const k of keys) m.set(k.id, { label: k.label, rows: [] })
+    for (const i of filtered) {
+      const kid = i.keyId || ''
+      if (!m.has(kid)) m.set(kid, { label: i.keyLabel || '未知账号', rows: [] })
+      m.get(kid)!.rows.push(i)
+    }
+    return [...m.entries()].filter(([, g]) => g.rows.length)
+  }, [keys, filtered])
+
+  const onSearch = (v: string) => setText(v)
+  const onStatus = (v: string) => setStatus(v)
+
+  if (!keys.length) {
+    return (
+      <>
+        <div className="page-head"><h1>实例</h1></div>
+        <div className="empty">
+          没有绑定 Vultr API Key。<br /><br />
+          <a href="#/accounts" className="btn btn-primary">去添加账号</a>
+        </div>
+      </>
+    )
+  }
+
+  return (
+    <>
+      <div className="page-head">
+        <h1>实例</h1>
+        <div className="page-actions">
+          <Button onClick={() => refresh()}>刷新</Button>
+          <Button variant="primary" onClick={() => openModal('create')}>新建实例</Button>
+        </div>
+      </div>
+
+      {instances.length > 0 && (
+        <div className="stats">
+          <Stat num={keys.length} label="账号" />
+          <Stat num={instances.length} label="实例" />
+          <Stat num={running} label="运行中" />
+          <Stat num={`$${monthlyCost.total.toFixed(2)}`} label={`预估月费用${monthlyCost.unknown ? `（${monthlyCost.unknown} 台价格未知）` : ''}`} />
+        </div>
+      )}
+
+      <div className="toolbar">
+        <Input placeholder="搜索标签 / IP / 地区 / 套餐 / 系统" value={text} onChange={(e) => onSearch(e.target.value)} />
+        <Select value={status} onChange={(e) => onStatus(e.target.value)}>
+          <option value="">全部状态</option>
+          <option value="running">运行中</option>
+          <option value="stopped">已关机</option>
+          <option value="pending">创建中</option>
+        </Select>
+      </div>
+
+      {groups.length === 0 ? (
+        <div className="empty">没有匹配的实例</div>
+      ) : (
+        groups.map(([kid, g]) => (
+          <section className="group" key={kid}>
+            <div className="group-head">
+              <h2>{g.label}</h2>
+              <span className="group-count">{g.rows.length} 台</span>
+              <Button variant="sm" onClick={() => refresh(kid)}>刷新此账号</Button>
+            </div>
+            <InstanceTable rows={g.rows} />
+          </section>
+        ))
+      )}
+
+      {instances.length === 0 && (
+        <div className="empty">列表为空，点击「刷新」从 Vultr 拉取实例</div>
+      )}
+    </>
+  )
+}
