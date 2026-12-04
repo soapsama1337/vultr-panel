@@ -714,14 +714,13 @@ async function loadAccounts() {
         ${healthPill(h)}
         <div class="row-actions">
           <button class="btn btn-sm" data-act="key-check" data-id="${esc(k.id)}">检测</button>
-          <button class="btn btn-sm" data-act="key-promo" data-id="${esc(k.id)}">赠金登记</button>
           ${k.hasReplacement ? `<button class="btn btn-sm btn-danger" data-act="key-replace-now" data-id="${esc(k.id)}">立即迁移</button>` : `<button class="btn btn-sm" data-act="key-repl-open" data-id="${esc(k.id)}">替代 Token</button>`}
           <button class="btn btn-sm btn-danger" data-act="key-delete" data-id="${esc(k.id)}">移除</button>
         </div>
       </div>` }).join('') || '<div class="empty">还没有绑定 API Key</div>'}</div>
 
     <div class="page-head" style="margin-top:64px"><h1>替代 Token（故障迁移）</h1></div>
-    <div class="notice">为账号配置替代 Token 后，监测循环发现原账号不可用（赠金消耗完 / 赠金过期 / 401 / 网络失败）时会立即把其实例按原配置（地区/套餐/镜像/开机脚本）全部迁移到替代账号，创建成功并删旧实例后原 Token 自动作废。替代 Token 可指向另一个 Vultr 账号或同一个账号的新 Key。</div>`
+    <div class="notice">赠金耗尽 / 过期 / API 失效时实例自动迁移到替代 Token 账号，原 Token 自动作废。</div>`
 }
 
 // ---------------- 设置页（全局：Cloudflare 凭证 / Telegram 通知，仅管理员） ----------------
@@ -742,7 +741,6 @@ async function loadSettings() {
   const t = S.tg || {}
   body.innerHTML = `
     <div class="page-head"><h1>全局设置</h1></div>
-    <div class="notice">Cloudflare 凭证与 Telegram 通知是全局配置：所有实例的 DDNS 共用同一份 Cloudflare 凭证，通知配置全局生效。</div>
 
     <div class="page-head" style="margin-top:64px"><h1>Cloudflare（DDNS）</h1>
       <div class="page-actions"><button class="btn btn-primary" data-act="cf-save">保存凭证</button></div></div>
@@ -781,7 +779,6 @@ function openCFModal() {
       <div class="field"><label>Cloudflare 邮箱</label><input class="input" id="c-email" value="${esc(cf.email || '')}" placeholder="Global API Key 模式必填；Token 模式可留空" /></div>
       <div class="field"><label>API Key / Token</label><input class="input" id="c-key" type="password" value="" placeholder="${cf.configured ? '已配置（******），留空不修改' : 'Global API Key 或 scoped Token（Edit zone DNS 权限）'}" /></div>
     </div>
-    <div class="hint">邮箱 + Global API Key，或直接填 scoped Token（Edit zone DNS 权限）。留空保存 = 保留原值；两个都留空则不提交凭证。</div>
     <div class="modal-foot"><button class="btn" data-act="modal-close">取消</button><button class="btn btn-primary" data-act="cf-modal-save">保存</button></div>`)
 }
 
@@ -826,15 +823,8 @@ async function addKey() {
   const label = document.getElementById('k-label').value
   const key = document.getElementById('k-key').value
   if (!key.trim()) { toast('请填写 API Key', true); return }
-  const promoInput = document.getElementById('k-promo')
-  let promoExpireAt = 0
-  if (promoInput && promoInput.value) {
-    const d = new Date(promoInput.value)
-    if (!isNaN(d.getTime())) promoExpireAt = d.getTime()
-  }
-  const promoTotal = Number(document.getElementById('k-total').value || 0)
   try {
-    await api('POST', '/api/account/tokens', { label, apiKey: key, promoExpireAt, promoTotal })
+    await api('POST', '/api/account/tokens', { label, apiKey: key })
     toast('已添加')
     loadAccounts()
   } catch (e) { toast(e.message, true) }
@@ -847,45 +837,8 @@ function openAddKeyModal() {
       <div class="field"><label>名称</label><input class="input" id="k-label" placeholder="例如：主账号 / 备用账号" /></div>
       <div class="field"><label>API Key</label><input class="input" id="k-key" type="password" placeholder="粘贴完整 Key" /></div>
     </div>
-    <div class="grid-2">
-      <div class="field"><label>赠金到期时间（可选）</label><input class="input" id="k-promo" type="date" />
-        <div class="hint">Vultr API 不返回赠金过期日。试用赠金一般 30 天、匹配赠金 12 个月；到期后实例按真钱计费，务必登记以便提前告警</div></div>
-      <div class="field"><label>赠金总额（美元，可选）</label><input class="input" id="k-total" type="number" step="0.01" placeholder="如试用赠金 100" />
-        <div class="hint">配合实例月费自估剩余赠金（Vultr API 不返回赠金余额）</div></div>
-    </div>
     <div class="modal-foot"><button class="btn" data-act="modal-close">取消</button><button class="btn btn-primary" data-act="key-add">添加</button></div>`)
   document.getElementById('k-key')?.focus()
-}
-
-// ---------------- 赠金到期编辑 ----------------
-
-async function openPromoModal(keyId) {
-  const k = S.keys.find((x) => x.id === keyId)
-  if (!k) return
-  openModal(`
-    <h2>赠金登记 · ${esc(k.label)}</h2>
-    <div class="grid-2">
-      <div class="field"><label>到期日期（留空清除登记）</label><input class="input" id="p-date" type="date" value="${k.promoExpireAt ? new Date(k.promoExpireAt).toISOString().slice(0, 10) : ''}" /></div>
-      <div class="field"><label>赠金总额（美元）</label><input class="input" id="p-total" type="number" step="0.01" value="${k.promoTotal > 0 ? k.promoTotal : ''}" placeholder="如试用赠金 100" /></div>
-    </div>
-    <div class="hint">到期后实例若仍在运行将按真钱计费。登记后监测循环会在到期前 ${esc((S.tg && S.tg.expireWarnDays) || 3)} 天推送告警；赠金总额配合实例月费自估剩余赠金（Vultr API 不返回赠金余额）</div>
-    <div class="modal-foot"><button class="btn" data-act="modal-close">取消</button><button class="btn btn-primary" data-act="promo-save" data-id="${esc(keyId)}">保存</button></div>`)
-}
-
-async function savePromo(keyId) {
-  const v = document.getElementById('p-date').value
-  let promoExpireAt = 0
-  if (v) {
-    const d = new Date(v)
-    if (!isNaN(d.getTime())) promoExpireAt = d.getTime()
-  }
-  const total = Number(document.getElementById('p-total').value || 0)
-  try {
-    await api('PATCH', `/api/account/tokens/${encodeURIComponent(keyId)}`, { promoExpireAt, promoTotal: total })
-    toast('已保存')
-    closeModal()
-    loadAccounts()
-  } catch (e) { toast(e.message, true) }
 }
 
 // ---------------- Telegram 通知 ----------------
@@ -900,15 +853,12 @@ function openTGModal() {
       <div class="field"><label>Chat ID</label><input class="input" id="t-chat" value="${esc(t.chatId || '')}" placeholder="与机器人对话后从消息里拿，或用 userinfo bot" /></div>
     </div>
     <div class="grid-2">
-      <div class="field"><label>额度告警阈值（美元）</label><input class="input" id="t-low" type="number" step="0.01" value="${esc(t.lowCredit ?? 10)}" />
-        <div class="hint">可用额度低于此值时告警</div></div>
+      <div class="field"><label>额度告警阈值（美元）</label><input class="input" id="t-low" type="number" step="0.01" value="${esc(t.lowCredit ?? 10)}" /></div>
       <div class="field"><label>赠金到期前 N 天告警</label><input class="input" id="t-days" type="number" value="${esc(t.expireWarnDays ?? 3)}" /></div>
     </div>
     <div class="grid-2">
-      <div class="field"><label>赠金剩余告警（%）</label><input class="input" id="t-pct" type="number" step="1" value="${esc(t.promoRemainPercent ?? 10)}" />
-        <div class="hint">预估赠金剩余低于总额此百分比时告警（如 10 = 剩 10% 时）</div></div>
-      <div class="field"><label>赠金 runway 告警（天）</label><input class="input" id="t-runway" type="number" value="${esc(t.promoRunwayDays ?? 5)}" />
-        <div class="hint">按当前消耗速度，赠金还能撑的天数低于此值时告警（如 5 = 还能撑 5 天内）</div></div>
+      <div class="field"><label>赠金剩余告警（%）</label><input class="input" id="t-pct" type="number" step="1" value="${esc(t.promoRemainPercent ?? 10)}" /></div>
+      <div class="field"><label>赠金 runway 告警（天）</label><input class="input" id="t-runway" type="number" value="${esc(t.promoRunwayDays ?? 5)}" /></div>
     </div>
     <div class="hint">获取 Chat ID：给机器人发一条消息后访问 <span class="mono">https://api.telegram.org/bot&lt;TOKEN&gt;/getUpdates</span>，从 "chat":{"id":...} 里取</div>
     <div class="modal-foot"><button class="btn" data-act="modal-close">取消</button><button class="btn btn-primary" data-act="tg-modal-save">保存</button></div>`)
@@ -1048,7 +998,6 @@ async function openReplacementModal(keyId) {
   openModal(`
     <h2>替代 Token · ${esc(k.label)}</h2>
     <div class="field"><label>替代 Token（迁移目标账号的 API Key）</label><input class="input" id="r-token" type="password" placeholder="${k.hasReplacement ? '已配置（******），留空不修改；填新值则覆盖' : '粘贴替代账号的 API Key'}" /></div>
-    <div class="hint">留空保存 = 清除替代 Token。赠金消耗完、赠金过期或原账号 API 失效（401 / 网络失败）时，其实例会按原配置（地区/套餐/镜像/开机脚本）全部迁移到该 Token 账号，迁移完成后原 Token 自动作废。同一账号重复配置会覆盖。</div>
     <div class="modal-foot"><button class="btn" data-act="modal-close">取消</button><button class="btn btn-primary" data-act="repl-save" data-id="${esc(keyId)}">保存</button></div>`)
 }
 
@@ -1218,8 +1167,6 @@ document.addEventListener('click', async (e) => {
         })
         return
       }
-      case 'key-promo': return openPromoModal(id)
-      case 'promo-save': return savePromo(id)
       case 'tg-edit': return openTGModal()
       case 'tg-save': return openTGModal()
       case 'tg-modal-save': return saveTGModal()
