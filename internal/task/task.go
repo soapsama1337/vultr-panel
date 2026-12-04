@@ -266,7 +266,11 @@ func (m *Manager) runCreate(t *Task, payload map[string]any, saveScript bool) {
 	}
 	if saveScript {
 		if ud, ok := payload["user_data"].(string); ok {
-			d.Store.SetScript(inst.ID, ud)
+			if decoded, err := base64.StdEncoding.DecodeString(ud); err == nil {
+				d.Store.SetScript(inst.ID, string(decoded))
+			} else {
+				d.Store.SetScript(inst.ID, ud)
+			}
 		}
 	}
 	if ud, ok := payload["user_data"].(string); ok && ud != "" {
