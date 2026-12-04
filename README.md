@@ -24,7 +24,7 @@ Vultr 多账号实例管理面板，单进程 Web 服务，编译为单静态二
 - [x] 多用户、权限组（view / power / create / script / admin）
 - [x] 多 Vultr API Key 聚合，按账号分组展示实例
 - [x] 开机 / 关机 / 重启 / 删除 / 删机重建
-- [x] 创建实例，异步任务轮询到就绪并探测 SSH 端口
+- [x] 创建实例，异步任务轮询到就绪
 - [x] 地区、套餐、系统镜像从官方 API 动态拉取，中文地区按大洲分组
 - [x] 实例搜索、状态筛选、预估月费用
 - [x] 账号可用性检测：凭证有效性、可用额度、开机权限（acls）
@@ -181,7 +181,7 @@ Vultr 后台 **Account → API → Access Control** 要把面板服务器的出�
 | `PANEL_BIND` | `127.0.0.1` | 监听地址，对外暴露必须加反向代理和 TLS |
 | `PANEL_PORT` | `8787` | 端口 |
 | `PANEL_STATE` | `./data/state.json` | 状态文件（0600） |
-| `PANEL_SSH_PORT` | `22` | 生成 SSH 命令与端口探测的端口 |
+| `PANEL_SSH_PORT` | `22` | 生成 SSH 命令的端口 |
 | `VULTR_PANEL_SECRET_KEY` | 自动生成 `<state>.key` | 加密主密钥，生产环境建议放到数据目录之外 |
 | `VULTR_API_BASE` | `https://api.vultr.com/v2` | API 地址（可用于代理或测试） |
 | `PANEL_MONITOR` | 开启 | 设为 `0` 关闭后台监测 |

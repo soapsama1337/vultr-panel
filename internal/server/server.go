@@ -8,8 +8,8 @@
 package server
 
 import (
-	"encoding/json"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -62,7 +62,6 @@ func New(cfg Config, st *store.Store) (*Server, error) {
 	s.tasks = task.NewManager(task.Deps{
 		Store:     st,
 		NewClient: s.newClient,
-		ProbePort: probeTcp,
 		SSHPort:   cfg.SSHPort,
 	})
 	s.monitor = monitor.New(monitor.Deps{
@@ -91,12 +90,6 @@ func (s *Server) newClient(keyID string) *vultr.Client {
 		return &vultr.Client{Token: "", BaseURL: s.cfg.APIBase}
 	}
 	return vultr.New(token, s.cfg.APIBase)
-}
-
-func probeTcp(host string, port int) bool {
-	// TCP 探测的超时/失败按「不通」计（与 Node 版一致），不产生 error
-	ok, _ := probe.ProbeTcp(host, port, 3*time.Second)
-	return ok
 }
 
 func (s *Server) getInstanceLive(keyID, instanceID string) *vultr.Instance {

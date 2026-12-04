@@ -7,8 +7,8 @@ package task
 
 import (
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"sync"
@@ -21,7 +21,6 @@ import (
 const (
 	pollInterval = 3 * time.Second
 	pollMax      = 200 // 10 分钟
-	sshProbeWait = 5 * time.Second
 )
 
 // Step 是任务里的一个步骤。
@@ -78,7 +77,6 @@ func (t *Task) snapshot() *Task {
 type Deps struct {
 	Store     *store.Store
 	NewClient func(keyID string) *vultr.Client
-	ProbePort func(host string, port int) bool
 	SSHPort   int
 }
 
@@ -150,7 +148,6 @@ func (m *Manager) BeginCreate(requestID, keyID, label string, payload map[string
 		m.step(t, "注入开机脚本", "pending", "")
 	}
 	m.step(t, "等待实例就绪", "pending", "")
-	m.step(t, "探测 SSH 端口", "pending", "")
 	if requestID != "" {
 		m.dedupe[requestID] = t.ID
 		// 去重表最多留 500 个，淘汰任务最旧的一条
@@ -242,7 +239,7 @@ func (m *Manager) WaitDone(taskID string, maxWait time.Duration) (*Task, error) 
 
 // ---------- 创建 ----------
 
-// RunCreate 提交创建请求，异步执行：提交 → 存密码/脚本 → 等就绪 → 探测 SSH。
+// RunCreate 提交创建请求，异步执行：提交 → 存密码/脚本 → 等就绪。
 func (m *Manager) RunCreate(t *Task, payload map[string]any, saveScript bool) {
 	go m.runCreate(t, payload, saveScript)
 }
@@ -341,16 +338,6 @@ func (m *Manager) finishCreate(t *Task, client *vultr.Client, inst vultr.Instanc
 	filtered = append([]store.Instance{public}, filtered...)
 	d.Store.SetCache(t.KeyID, filtered)
 
-	host := inst.V4
-	if host == "" {
-		host = inst.V6
-	}
-	probe := d.ProbePort(host, d.SSHPort)
-	if probe {
-		m.step(t, "探测 SSH 端口", "ok", fmt.Sprintf("%s:%d 可连接", inst.MainIP, d.SSHPort))
-	} else {
-		m.step(t, "探测 SSH 端口", "fail", fmt.Sprintf("%d 端口暂不可连（可能仍在启动）", d.SSHPort))
-	}
 	t.setFinal("done", "", inst.ID, inst.MainIP, vultr.SSHCommand(inst, d.SSHPort))
 }
 
@@ -465,7 +452,6 @@ func (m *Manager) NewCreateTask(keyID, label string, payload map[string]any, sav
 		m.pendingStep(t, "注入开机脚本")
 	}
 	m.pendingStep(t, "等待实例就绪")
-	m.pendingStep(t, "探测 SSH 端口")
 	m.RunCreate(t, payload, saveScript)
 	return t
 }
@@ -473,7 +459,7 @@ func (m *Manager) NewCreateTask(keyID, label string, payload map[string]any, sav
 // NewRebuildTask 创建一个「删机重建」任务并启动。
 func (m *Manager) NewRebuildTask(keyID, label, oldID string, overrides map[string]any) *Task {
 	t := m.newTask(keyID, label)
-	for _, l := range []string{"删除旧实例", "以相同配置创建新实例", "等待实例就绪", "探测 SSH 端口"} {
+	for _, l := range []string{"删除旧实例", "以相同配置创建新实例", "等待实例就绪"} {
 		m.pendingStep(t, l)
 	}
 	m.RunRebuild(t, oldID, overrides)
