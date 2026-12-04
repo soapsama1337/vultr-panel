@@ -738,6 +738,7 @@ async function loadSettings() {
   if (route() !== 'settings') return
   const body = document.getElementById('page-body')
   if (!body) return
+  const cf = S.cf || {}
   const t = S.tg || {}
   body.innerHTML = `
     <div class="page-head"><h1>全局设置</h1></div>
