@@ -240,6 +240,11 @@ func (m *MockVultr) makeInstance(payload map[string]any, pending bool) map[strin
 	if label == "" {
 		label = "vultr-panel"
 	}
+	// 自定义密码优先：请求带了 default_password 就用它，否则自动生成
+	pw, _ := payload["default_password"].(string)
+	if pw == "" {
+		pw = "MockPass-" + itoa(seq)
+	}
 	hostname, _ := payload["hostname"].(string)
 	tags, _ := payload["tags"].([]string)
 	firewallGroupID, _ := payload["firewall_group_id"].(string)
@@ -280,7 +285,7 @@ func (m *MockVultr) makeInstance(payload map[string]any, pending bool) map[strin
 		"hostname":          hostname,
 		"main_ip":           mainIP,
 		"v6_main_ip":        v6MainIP,
-		"default_password":  "MockPass-" + itoa(seq),
+		"default_password":  pw,
 		"date_created":      time.Now().Format(time.RFC3339),
 		"status":            status,
 		"power_status":      powerStatus,

@@ -6,3 +6,4 @@ unslop/
 node_modules/
 .DS_Store
 vultr-panel
+web/dist/

@@ -93,6 +93,20 @@ func TestE2E(t *testing.T) {
 		t.Errorf("解密读取初始密码失败: %v", pw)
 	}
 
+	// 10.5 自定义 SSH 密码：创建时指定 → 存的是自定义值
+	crPw := h.call("POST", "/api/account/instances", map[string]any{
+		"keyId": k["id"], "region": "nrt", "plan": "vc2-1c-2gb", "os_id": float64(1743),
+		"label": "pw-inst", "password": "MyCustomPass123",
+	})
+	pwTask := h.waitTask(crPw["taskId"].(string), "自定义密码实例")
+	pwID, _ := pwTask["instanceId"].(string)
+	pwCustom := h.call("GET", "/api/instances/"+pwID+"/password", nil)
+	if got, _ := pwCustom["password"].(string); got != "MyCustomPass123" {
+		t.Errorf("自定义 SSH 密码未生效: %v", pwCustom)
+	}
+	// 删掉，避免污染后续「列表只剩新实例」等断言
+	h.call("DELETE", "/api/instances/"+pwID, nil)
+
 	// 11. 开机脚本读写
 	h.call("PUT", "/api/instances/"+id1+"/script", map[string]string{"script": "#!/bin/bash\necho updated"})
 	sc := h.call("GET", "/api/instances/"+id1+"/script", nil)

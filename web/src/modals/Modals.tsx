@@ -81,6 +81,8 @@ function CreateInstanceModal() {
   const [label, setLabel] = useState('')
   const [hostname, setHostname] = useState('')
   const [userData, setUserData] = useState('')
+  const [customPw, setCustomPw] = useState(false)
+  const [password, setPassword] = useState('')
   const [savescript, setSavescript] = useState(true)
   const [ipv6, setIpv6] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -100,7 +102,7 @@ function CreateInstanceModal() {
     try {
       const d = await api<{ taskId: string }>('POST', '/api/instances/create', {
         keyId, region, plan, os: Number(os), label: label.trim(), hostname: hostname.trim(),
-        userData: userData.trim() || undefined, savescript, ipv6,
+        userData: userData.trim() || undefined, password: customPw ? (password.trim() || undefined) : undefined, savescript, ipv6,
       })
       closeModal(); openModal('task', { taskId: d.taskId })
     } catch (e) { pushToast((e as Error).message, true) }
@@ -118,6 +120,8 @@ function CreateInstanceModal() {
       </div>
       <Field label="实例标签"><Input value={label} onChange={(e) => setLabel(e.target.value)} /></Field>
       <Field label="主机名（可选）"><Input value={hostname} onChange={(e) => setHostname(e.target.value)} /></Field>
+      <label className="check"><input type="checkbox" checked={customPw} onChange={(e) => setCustomPw(e.target.checked)} /><span>自定义 SSH 密码（不勾选则由 Vultr 自动生成）</span></label>
+      {customPw && <Field label="SSH 密码"><Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="留空则由 Vultr 自动生成" /></Field>}
       <Field label="开机脚本（user_data，可选）"><Textarea value={userData} onChange={(e) => setUserData(e.target.value)} placeholder="#!/bin/bash&#10;..." /></Field>
       <label className="check"><input type="checkbox" checked={savescript} onChange={(e) => setSavescript(e.target.checked)} /><span>把开机脚本保存到实例元数据（重建时自动继承）</span></label>
       <label className="check"><input type="checkbox" checked={ipv6} onChange={(e) => setIpv6(e.target.checked)} /><span>启用 IPv6</span></label>

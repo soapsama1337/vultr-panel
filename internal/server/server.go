@@ -1026,8 +1026,11 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		"label":            strOr(body["label"], "vultr-panel"),
 		"activation_email": false,
 	}
-	if h := str(body["hostname"]); h != "" {
-		payload["hostname"] = h
+	if b := str(body["hostname"]); b != "" {
+		payload["hostname"] = b
+	}
+	if pw := str(body["password"]); pw != "" {
+		payload["default_password"] = pw
 	}
 	if ud := str(body["user_data"]); ud != "" {
 		payload["user_data"] = base64.StdEncoding.EncodeToString([]byte(ud))

@@ -257,9 +257,14 @@ func (m *Manager) runCreate(t *Task, payload map[string]any, saveScript bool) {
 	}
 	inst := vultr.NormalizeMap(raw)
 	m.step(t, stepLabel, "ok", inst.ID)
-	// Vultr 的 default_password 只在创建响应里给一次，加密存下来
-	if inst.DefaultPassword != "" {
-		d.Store.SetPassword(inst.ID, inst.DefaultPassword)
+	// Vultr 的 default_password 只在创建响应里给一次，加密存下来；
+	// 请求里指定了自定义密码时优先用它（Vultr 响应可能不回显）
+	password, _ := payload["default_password"].(string)
+	if password == "" {
+		password = inst.DefaultPassword
+	}
+	if password != "" {
+		d.Store.SetPassword(inst.ID, password)
 	}
 	if saveScript {
 		if ud, ok := payload["user_data"].(string); ok {
