@@ -140,7 +140,10 @@ async function api(method, path, body) {
 
 function route() {
   const r = (location.hash || '').replace(/^#\/?/, '').split('/')[0]
-  return ['instances', 'accounts', 'tasks', 'events', 'users', 'login'].includes(r) ? r : 'instances'
+  const adminOnly = ['users', 'settings']
+  const allowed = ['instances', 'accounts', 'tasks', 'events', 'login']
+  if (adminOnly.includes(r) && S.me && S.me.perms.includes('admin')) return r
+  return allowed.includes(r) ? r : 'instances'
 }
 
 function navigate(r) {
@@ -158,9 +161,9 @@ function shell(body) {
   const r = route()
   const nav = [
     ['instances', '实例'], ['accounts', '账号'], ['tasks', '任务'], ['events', '事件'],
-    ...(S.me && S.me.perms.includes('admin') ? [['users', '用户']] : []),
+    ...(S.me && S.me.perms.includes('admin') ? [['users', '用户'], ['settings', '设置']] : []),
   ]
-  const NAV_ICON = { instances: 'Server', accounts: 'Key', tasks: 'Activity', events: 'Bell', users: 'User' }
+  const NAV_ICON = { instances: 'Server', accounts: 'Key', tasks: 'Activity', events: 'Bell', users: 'User', settings: 'Edit' }
   return `
     <aside class="sidebar">
       <div class="side-brand">Vultr 面板</div>
@@ -687,29 +690,11 @@ async function loadAccounts() {
   try {
     S.keys = await api('GET', '/api/account/tokens')
     S.health = await api('GET', '/api/account/health')
-    S.tg = await api('GET', '/api/tg')
   } catch (e) { toast(e.message, true) }
   if (route() !== 'accounts') return
   const body = document.getElementById('page-body')
   if (!body) return
   const hmap = new Map(S.health.map((h) => [h.keyId, h]))
-
-
-  const tg = S.tg || {}
-  const tgCard = `
-    <div class="page-head" style="margin-top:64px"><h1>Telegram 通知</h1>
-      <div class="page-actions"><button class="btn btn-primary" data-act="tg-save">保存</button></div></div>
-    <div class="rows"><div class="row-item">
-      <div class="grow">
-        <div class="title">${tg.enabled ? `<span class="pill ok">已启用</span>` : '<span class="pill">未启用</span>'}</div>
-        <div class="meta">Bot Token：${tg.configured ? '已配置（******）' : '未配置'} · Chat ID：${esc(tg.chatId || '未设置')}</div>
-        <div class="meta">额度告警阈值 $${esc(tg.lowCredit ?? 10)} · 赠金到期前 ${esc(tg.expireWarnDays ?? 3)} 天告警 · 赠金剩 ${esc(tg.promoRemainPercent ?? 10)}% 或还能撑 ${esc(tg.promoRunwayDays ?? 5)} 天告警</div>
-        <div class="meta">告警内容：账号可用额度不足 / 赠金即将过期（需在下方为各账号登记赠金过期时间）</div>
-      </div>
-      <div class="row-actions">
-        <button class="btn btn-sm" data-act="tg-edit">编辑</button>
-      </div>
-    </div></div>`
 
   body.innerHTML = `
     <div class="page-head"><h1>账号状态</h1><div class="page-actions"><button class="btn" data-act="health-refresh">检测全部</button><button class="btn btn-primary" data-act="key-add-open">添加 API Key</button></div></div>
@@ -735,10 +720,98 @@ async function loadAccounts() {
         </div>
       </div>` }).join('') || '<div class="empty">还没有绑定 API Key</div>'}</div>
 
-    ${tgCard}
-
     <div class="page-head" style="margin-top:64px"><h1>替代 Token（故障迁移）</h1></div>
     <div class="notice">为账号配置替代 Token 后，监测循环发现原账号不可用（赠金消耗完 / 赠金过期 / 401 / 网络失败）时会立即把其实例按原配置（地区/套餐/镜像/开机脚本）全部迁移到替代账号，创建成功并删旧实例后原 Token 自动作废。替代 Token 可指向另一个 Vultr 账号或同一个账号的新 Key。</div>`
+}
+
+// ---------------- 设置页（全局：Cloudflare 凭证 / Telegram 通知，仅管理员） ----------------
+
+async function loadSettings() {
+  try {
+    const [cf, tg] = await Promise.all([
+      api('GET', '/api/cf'),
+      api('GET', '/api/tg'),
+    ])
+    S.cf = cf
+    S.tg = tg
+  } catch (e) { toast(e.message, true); return }
+  if (route() !== 'settings') return
+  const body = document.getElementById('page-body')
+  if (!body) return
+  const t = S.tg || {}
+  body.innerHTML = `
+    <div class="page-head"><h1>全局设置</h1></div>
+    <div class="notice">Cloudflare 凭证与 Telegram 通知是全局配置：所有实例的 DDNS 共用同一份 Cloudflare 凭证，通知配置全局生效。</div>
+
+    <div class="page-head" style="margin-top:64px"><h1>Cloudflare（DDNS）</h1>
+      <div class="page-actions"><button class="btn btn-primary" data-act="cf-save">保存凭证</button></div></div>
+    <div class="rows"><div class="row-item">
+      <div class="grow">
+        <div class="title">${cf.configured ? `<span class="pill ok">已配置</span>` : '<span class="pill">未配置</span>'}</div>
+        <div class="meta">邮箱：${cf.email ? esc(cf.email) : '未设置'} · API Key：${cf.configured ? '已配置（******）' : '未配置'}</div>
+        <div class="meta">实例 DDNS 在「实例 → 管理 → DDNS 设置」里配置 Zone / 主机名 / TTL，凭证在此统一管理</div>
+      </div>
+      <div class="row-actions">
+        <button class="btn btn-sm" data-act="cf-edit">编辑凭证</button>
+        <button class="btn btn-sm" data-act="cf-zones">载入 Zone</button>
+      </div>
+    </div></div>
+
+    <div class="page-head" style="margin-top:64px"><h1>Telegram 通知</h1>
+      <div class="page-actions"><button class="btn btn-primary" data-act="tg-save">保存</button></div></div>
+    <div class="rows"><div class="row-item">
+      <div class="grow">
+        <div class="title">${t.enabled ? `<span class="pill ok">已启用</span>` : '<span class="pill">未启用</span>'}</div>
+        <div class="meta">Bot Token：${t.configured ? '已配置（******）' : '未配置'} · Chat ID：${esc(t.chatId || '未设置')}</div>
+        <div class="meta">额度告警阈值 $${esc(t.lowCredit ?? 10)} · 赠金到期前 ${esc(t.expireWarnDays ?? 3)} 天告警 · 赠金剩 ${esc(t.promoRemainPercent ?? 10)}% 或还能撑 ${esc(t.promoRunwayDays ?? 5)} 天告警</div>
+        <div class="meta">告警内容：账号可用额度不足 / 赠金即将过期（需在账号页为各账号登记赠金过期时间）</div>
+      </div>
+      <div class="row-actions">
+        <button class="btn btn-sm" data-act="tg-edit">编辑</button>
+      </div>
+    </div></div>`
+}
+
+function openCFModal() {
+  const cf = S.cf || {}
+  openModalWide(`
+    <h2>Cloudflare 凭证（全局）</h2>
+    <div class="grid-2">
+      <div class="field"><label>Cloudflare 邮箱</label><input class="input" id="c-email" value="${esc(cf.email || '')}" placeholder="Global API Key 模式必填；Token 模式可留空" /></div>
+      <div class="field"><label>API Key / Token</label><input class="input" id="c-key" type="password" value="" placeholder="${cf.configured ? '已配置（******），留空不修改' : 'Global API Key 或 scoped Token（Edit zone DNS 权限）'}" /></div>
+    </div>
+    <div class="hint">邮箱 + Global API Key，或直接填 scoped Token（Edit zone DNS 权限）。留空保存 = 保留原值；两个都留空则不提交凭证。</div>
+    <div class="modal-foot"><button class="btn" data-act="modal-close">取消</button><button class="btn btn-primary" data-act="cf-modal-save">保存</button></div>`)
+}
+
+async function saveCFModal() {
+  const email = document.getElementById('c-email').value.trim()
+  const apiKey = document.getElementById('c-key').value
+  if (!email && !apiKey) { toast('邮箱或 Key 至少填一项（留空 = 保留原值）', true); return }
+  try {
+    S.cf = await api('PUT', '/api/cf', { email, apiKey })
+    toast('Cloudflare 凭证已保存')
+    closeModal()
+    loadSettings()
+  } catch (e) { toast(e.message, true) }
+}
+
+async function saveTGModal() {
+  const payload = {
+    enabled: document.getElementById('t-enabled').checked,
+    chatId: document.getElementById('t-chat').value.trim(),
+    lowCredit: Number(document.getElementById('t-low').value || 10),
+    expireWarnDays: Number(document.getElementById('t-days').value || 3),
+    promoRemainPercent: Number(document.getElementById('t-pct').value || 10),
+    promoRunwayDays: Number(document.getElementById('t-runway').value || 5),
+    botToken: document.getElementById('t-token').value,
+  }
+  try {
+    S.tg = await api('PUT', '/api/tg', payload)
+    toast('已保存')
+    closeModal()
+    loadSettings()
+  } catch (e) { toast(e.message, true) }
 }
 
 // 赠金剩余天数（null = 未登记 / 已过期由调用方显示）
@@ -840,23 +913,6 @@ function openTGModal() {
     <div class="modal-foot"><button class="btn" data-act="modal-close">取消</button><button class="btn btn-primary" data-act="tg-modal-save">保存</button></div>`)
 }
 
-async function saveTGModal() {
-  const payload = {
-    enabled: document.getElementById('t-enabled').checked,
-    chatId: document.getElementById('t-chat').value.trim(),
-    lowCredit: Number(document.getElementById('t-low').value || 10),
-    expireWarnDays: Number(document.getElementById('t-days').value || 3),
-    promoRemainPercent: Number(document.getElementById('t-pct').value || 10),
-    promoRunwayDays: Number(document.getElementById('t-runway').value || 5),
-    botToken: document.getElementById('t-token').value,
-  }
-  try {
-    S.tg = await api('PUT', '/api/tg', payload)
-    toast('已保存')
-    closeModal()
-    loadAccounts()
-  } catch (e) { toast(e.message, true) }
-}
 
 // ---------------- 被墙自愈 ----------------
 
@@ -918,10 +974,9 @@ async function openDDNS(id) {
     S.cf = cf
     openModalWide(`
       <h2>DDNS · ${esc(c.label || id)}</h2>
-      <div class="grid-2">
-        <div class="field"><label>Cloudflare 邮箱</label><input class="input" id="c-email" value="${esc(cf.email || '')}" placeholder="Global API Key 模式必填；Token 模式可留空" /></div>
-        <div class="field"><label>API Key / Token</label><input class="input" id="c-key" type="password" value="" placeholder="${cf.configured ? '已配置（******），留空不修改' : 'Global API Key 或 scoped Token（Edit zone DNS 权限）'}" /></div>
-      </div>
+      ${cf.configured
+        ? `<div class="notice">Cloudflare 凭证已在「设置」页配置（邮箱 ${esc(cf.email || '—')}），此处只管本实例的 Zone / 主机名。</div>`
+        : `<div class="notice" style="color:var(--warn)">尚未配置 Cloudflare 凭证——请先到「设置」页配置，否则同步会失败。</div>`}
       <div class="field"><label>Zone（域名）</label><input class="input" id="c-zone" list="dl-zone" value="${esc(c.zoneId)}" placeholder="Cloudflare 后台域名页复制 Zone ID，或在下方选择" />
         <datalist id="dl-zone"><option value="${esc(c.zoneId)}">${esc(c.zoneName || '')}</option></datalist></div>
       <div class="grid-2">
@@ -946,6 +1001,13 @@ function ipOf(id) {
   return i ? (i.mainIp || i.v4) : ''
 }
 
+async function loadSettingsZones() {
+  try {
+    const zones = await api('GET', '/api/cf/zones')
+    toast(`Cloudflare 账号下共 ${zones.length} 个 Zone：在实例 DDNS 设置里选 Zone 时可载入`)
+  } catch (e) { toast(e.message, true) }
+}
+
 async function loadCFZones() {
   const zone = document.getElementById('c-zone')
   if (!zone) return
@@ -959,18 +1021,10 @@ async function loadCFZones() {
 }
 
 async function saveDDNS(id) {
-  const email = document.getElementById('c-email').value.trim()
-  const apiKey = document.getElementById('c-key').value
   const zoneId = document.getElementById('c-zone').value.trim()
   const hostname = document.getElementById('c-host').value.trim()
   if (!zoneId || !hostname) { toast('Zone ID 与主机名必填', true); return }
-  // 先存 Cloudflare 凭证（邮箱/Key 至少一项非空才提交）
-  if (email || apiKey) {
-    try {
-      await api('PUT', '/api/cf', { email, apiKey })
-    } catch (e) { toast(e.message, true); return }
-  }
-  // 再存 DDNS 配置
+  // 凭证在「设置」页统一管理，此处只存 DDNS 配置
   const payload = {
     enabled: true,
     zoneId,
@@ -1166,7 +1220,12 @@ document.addEventListener('click', async (e) => {
       case 'key-promo': return openPromoModal(id)
       case 'promo-save': return savePromo(id)
       case 'tg-edit': return openTGModal()
+      case 'tg-save': return openTGModal()
       case 'tg-modal-save': return saveTGModal()
+      case 'cf-edit': return openCFModal()
+      case 'cf-save': return openCFModal()
+      case 'cf-zones': return loadSettingsZones()
+      case 'cf-modal-save': return saveCFModal()
       case 'key-repl-open': return openReplacementModal(id)
       case 'repl-save': return saveReplacement(id)
       case 'key-replace-now': {
@@ -1239,6 +1298,7 @@ async function render() {
     else if (r === 'tasks') await loadTasks()
     else if (r === 'events') await loadEvents()
     else if (r === 'users') await loadUsers()
+    else if (r === 'settings') await loadSettings()
   } catch (e) { toast(e.message, true) }
 }
 

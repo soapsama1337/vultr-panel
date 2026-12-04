@@ -248,6 +248,13 @@ https://example.com/check?host={ip}&port={port}
 
 迁移是分钟级异步执行，同一账号防并发；所有步骤写入「事件」页。作废后的账号不会再被监测循环触碰。
 
+## 全局设置
+
+「设置」页（仅管理员可见）集中管理全局配置：
+
+- **Cloudflare 凭证**：所有实例的 DDNS 共用同一份邮箱 + API Key / Token。实例 DDNS 弹窗只配每实例的 Zone / 主机名 / TTL / 橙云，凭证未配置时弹窗会提示先去设置页配置
+- **Telegram 通知**：Bot Token、Chat ID、额度告警阈值、赠金到期前 N 天告警、赠金剩余百分比与 runway 天数告警
+
 ## DDNS（Cloudflare）
 
 实例行点「管理」→「DDNS 设置」开启。DNS 记录托管在 Cloudflare，实例 IP 变化时自动同步 A 记录。
