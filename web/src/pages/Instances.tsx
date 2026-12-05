@@ -79,7 +79,7 @@ function InstanceTable({ rows }: { rows: Instance[] }) {
 }
 
 export function Instances() {
-  const { keys, instances, options, filter, refresh, openModal } = useApp()
+  const { keys, instances, options, filter, refresh, openModal, instancesLoading } = useApp()
   const [text, setText] = useState(filter.text)
   const [status, setStatus] = useState(filter.status)
 
@@ -158,8 +158,8 @@ export function Instances() {
       )}
 
       <div className="toolbar">
-        <Input placeholder="搜索标签 / IP / 地区 / 套餐 / 系统" value={text} onChange={(e) => onSearch(e.target.value)} />
-        <Select value={status} onChange={(e) => onStatus(e.target.value)}>
+        <Input placeholder="搜索标签 / IP / 地区 / 套餐 / 系统" value={text} onChange={(e) => onSearch(e.target.value)} disabled={instancesLoading} />
+        <Select value={status} onChange={(e) => onStatus(e.target.value)} disabled={instancesLoading}>
           <option value="">全部状态</option>
           <option value="running">运行中</option>
           <option value="stopped">已关机</option>

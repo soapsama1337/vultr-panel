@@ -88,7 +88,7 @@ export function Users() {
 }
 
 export function UserForm({ editId }: { editId?: string }) {
-  const { users, groups, closeModal, pushToast, loadUsers } = useApp()
+  const { users, groups, closeModal, pushToast, loadUsers, usersLoading } = useApp()
   // 编辑时预填当前用户信息：组默认保持原组，避免「只想改密码却把组改成第一个」
   const editing = editId ? users.find((u) => u.id === editId) : undefined
   const [name, setName] = React.useState(editing?.username || '')
@@ -125,13 +125,13 @@ export function UserForm({ editId }: { editId?: string }) {
       <Field label={editing ? '新密码（留空则不修改）' : '密码'}><Input type="password" value={pass} onChange={(e) => setPass(e.target.value)} /></Field>
       <div className="field" style={{ maxWidth: 280 }}>
         <label>权限组</label>
-        <Select value={groupId} onChange={(e) => setGroupId(e.target.value)}>
+        <Select value={groupId} onChange={(e) => setGroupId(e.target.value)} disabled={usersLoading}>
           {groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
         </Select>
       </div>
       <div className="modal-foot">
         <Button onClick={closeModal}>取消</Button>
-        <Button variant="primary" onClick={submit}>{editing ? '保存' : '创建'}</Button>
+        <Button variant="primary" onClick={submit} disabled={usersLoading && !!editId}>{editing ? '保存' : '创建'}</Button>
       </div>
     </ModalShell>
   )

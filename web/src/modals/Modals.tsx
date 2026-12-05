@@ -5,12 +5,13 @@ import { Button, Field, Input, ModalShell, ModalFoot, Notice, Select, Textarea }
 import { CONTINENT_ZH, osGroups, regionLabel } from '../lib/format'
 import { TaskDetail } from '../pages/Tasks'
 import { UserForm } from '../pages/Users'
+import type { CfConfig } from '../lib/types'
 
 // ---------- 新建实例 ----------
 
 interface RegionOption { id: string; city?: string; country?: string; continent?: string }
 
-function RegionDropdown({ value, onChange }: { value: string; onChange: (id: string) => void }) {
+function RegionDropdown({ value, onChange, disabled }: { value: string; onChange: (id: string) => void; disabled?: boolean }) {
   const { options } = useApp()
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
@@ -43,12 +44,12 @@ function RegionDropdown({ value, onChange }: { value: string; onChange: (id: str
 
   return (
     <div className="dd" ref={ref}>
-      <button type="button" className="dd-trigger" onClick={() => setOpen((o) => !o)}>
+      <button type="button" className="dd-trigger" disabled={disabled} onClick={() => setOpen((o) => !o)}>
         {selected ? regionLabel(selected.id, selected.city, selected.country) : '选择机房…'}
       </button>
       {open && (
         <div className="dd-panel open">
-          <div className="dd-search"><Input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索机房" /></div>
+          <div className="dd-search"><Input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索机房" disabled={disabled} /></div>
           <div className="dd-list">
             {filtered.length === 0 && <div className="dd-empty">没有匹配的机房</div>}
             {groups.map(([cont, items]) => {
@@ -89,6 +90,8 @@ function CreateInstanceModal() {
 
   const key = keys.find((k) => k.id === keyId)
   const plans = options?.plans || []
+  // 套餐/系统镜像等选项数据未就绪（或提交中）时锁定全部输入，避免对着空下拉误操作
+  const locked = busy || !options
   const osGroupsList = osGroups((options?.os || []) as { id: number; name: string; family: string }[])
 
   const submit = async () => {
@@ -112,17 +115,17 @@ function CreateInstanceModal() {
   return (
     <ModalShell onClose={closeModal}>
       <h2>新建实例</h2>
-      <Field label="API Key"><Select value={keyId} onChange={(e) => setKeyId(e.target.value)}>{keys.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}</Select></Field>
-      <Field label="机房"><RegionDropdown value={region} onChange={setRegion} /></Field>
+      <Field label="API Key"><Select value={keyId} onChange={(e) => setKeyId(e.target.value)} disabled={locked}>{keys.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}</Select></Field>
+      <Field label="机房"><RegionDropdown value={region} onChange={setRegion} disabled={locked} /></Field>
       <div className="grid-2">
-        <Field label="套餐"><Select value={plan} onChange={(e) => setPlan(e.target.value)}><option value="">选择套餐</option>{plans.map((p) => <option key={p.id} value={p.id}>{p.id} · {p.vcpu} vCPU · {p.ram} MB · ${p.price}/月</option>)}</Select></Field>
-        <Field label="系统镜像"><Select value={os as string} onChange={(e) => setOs(e.target.value ? Number(e.target.value) : '')}><option value="">选择系统</option>{osGroupsList.flatMap((g) => g.items.map((o) => <option key={o.id} value={o.id}>{o.name}</option>))}</Select></Field>
+        <Field label="套餐"><Select value={plan} onChange={(e) => setPlan(e.target.value)} disabled={locked}><option value="">选择套餐</option>{plans.map((p) => <option key={p.id} value={p.id}>{p.id} · {p.vcpu} vCPU · {p.ram} MB · ${p.price}/月</option>)}</Select></Field>
+        <Field label="系统镜像"><Select value={os as string} onChange={(e) => setOs(e.target.value ? Number(e.target.value) : '')} disabled={locked}><option value="">选择系统</option>{osGroupsList.flatMap((g) => g.items.map((o) => <option key={o.id} value={o.id}>{o.name}</option>))}</Select></Field>
       </div>
-      <Field label="实例标签"><Input value={label} onChange={(e) => setLabel(e.target.value)} /></Field>
-      <Field label="主机名（可选）"><Input value={hostname} onChange={(e) => setHostname(e.target.value)} /></Field>
+      <Field label="实例标签"><Input value={label} onChange={(e) => setLabel(e.target.value)} disabled={locked} /></Field>
+      <Field label="主机名（可选）"><Input value={hostname} onChange={(e) => setHostname(e.target.value)} disabled={locked} /></Field>
       <label className="check"><input type="checkbox" checked={customPw} onChange={(e) => setCustomPw(e.target.checked)} /><span>自定义 SSH 密码（不勾选则由 Vultr 自动生成）</span></label>
-      {customPw && <Field label="SSH 密码"><Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="留空则由 Vultr 自动生成" /></Field>}
-      <Field label="开机脚本（user_data，可选）"><Textarea value={userData} onChange={(e) => setUserData(e.target.value)} placeholder="#!/bin/bash&#10;..." /></Field>
+      {customPw && <Field label="SSH 密码"><Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="留空则由 Vultr 自动生成" disabled={locked} /></Field>}
+      <Field label="开机脚本（user_data，可选）"><Textarea value={userData} onChange={(e) => setUserData(e.target.value)} placeholder="#!/bin/bash&#10;..." disabled={locked} /></Field>
       <label className="check"><input type="checkbox" checked={savescript} onChange={(e) => setSavescript(e.target.checked)} /><span>把开机脚本保存到实例元数据（重建时自动继承）</span></label>
       <label className="check"><input type="checkbox" checked={ipv6} onChange={(e) => setIpv6(e.target.checked)} /><span>启用 IPv6</span></label>
       <ModalFoot>
@@ -181,8 +184,14 @@ function ManageModal({ id }: { id: string }) {
 function ScriptModal({ id }: { id: string }) {
   const { closeModal, pushToast } = useApp()
   const [script, setScript] = useState('')
+  const [loading, setLoading] = useState(true)
   useEffect(() => {
-    api<{ script?: string }>('GET', `/api/instances/${encodeURIComponent(id)}/script`).then((d) => setScript(d.script || '')).catch(() => {})
+    let alive = true
+    api<{ script?: string }>('GET', `/api/instances/${encodeURIComponent(id)}/script`)
+      .then((d) => { if (alive) setScript(d.script || '') })
+      .catch(() => {})
+      .finally(() => { if (alive) setLoading(false) })
+    return () => { alive = false }
   }, [id])
   const save = async () => {
     try { await api('PUT', `/api/instances/${encodeURIComponent(id)}/script`, { script }); pushToast('脚本已保存'); closeModal() }
@@ -191,7 +200,7 @@ function ScriptModal({ id }: { id: string }) {
   return (
     <ModalShell onClose={closeModal}>
       <h2>开机脚本</h2>
-      <Field label="脚本"><Textarea value={script} onChange={(e) => setScript(e.target.value)} /></Field>
+      <Field label="脚本"><Textarea value={script} onChange={(e) => setScript(e.target.value)} disabled={loading} /></Field>
       <ModalFoot><Button onClick={closeModal}>取消</Button><Button variant="primary" onClick={save}>保存</Button></ModalFoot>
     </ModalShell>
   )
@@ -240,8 +249,14 @@ function PasswordModal({ id }: { id: string }) {
 function SelfHealModal({ id }: { id: string }) {
   const { closeModal, pushToast } = useApp()
   const [cfg, setCfg] = useState<{ enabled: boolean; port: number; intervalSec: number; failThreshold: number; maxRebuildPerDay: number }>({ enabled: false, port: 0, intervalSec: 60, failThreshold: 3, maxRebuildPerDay: 3 })
+  const [loading, setLoading] = useState(true)
   useEffect(() => {
-    api<{ enabled: boolean; port: number; intervalSec: number; failThreshold: number; maxRebuildPerDay: number }>('GET', `/api/instances/${encodeURIComponent(id)}/self-heal`).then((d) => setCfg(d)).catch(() => {})
+    let alive = true
+    api<{ enabled: boolean; port: number; intervalSec: number; failThreshold: number; maxRebuildPerDay: number }>('GET', `/api/instances/${encodeURIComponent(id)}/self-heal`)
+      .then((d) => { if (alive) setCfg(d) })
+      .catch(() => {})
+      .finally(() => { if (alive) setLoading(false) })
+    return () => { alive = false }
   }, [id])
   const save = async (check = false) => {
     try { await api('PUT', `/api/instances/${encodeURIComponent(id)}/self-heal`, { ...cfg, check }); pushToast(check ? '已检测' : '已保存'); if (!check) closeModal() }
@@ -253,10 +268,10 @@ function SelfHealModal({ id }: { id: string }) {
       <h2>自愈配置</h2>
       <label className="check"><input type="checkbox" checked={cfg.enabled} onChange={(e) => setCfg({ ...cfg, enabled: e.target.checked })} /><span>启用自愈（端口不通时自动重建）</span></label>
       <div className="grid-2">
-        <Field label="检测端口"><Input type="number" value={cfg.port} onChange={(e) => setCfg({ ...cfg, port: Number(e.target.value) })} /></Field>
-        <Field label="检测间隔（秒）"><Input type="number" value={cfg.intervalSec} onChange={(e) => setCfg({ ...cfg, intervalSec: Number(e.target.value) })} /></Field>
-        <Field label="失败阈值"><Input type="number" value={cfg.failThreshold} onChange={(e) => setCfg({ ...cfg, failThreshold: Number(e.target.value) })} /></Field>
-        <Field label="每日重建上限"><Input type="number" value={cfg.maxRebuildPerDay} onChange={(e) => setCfg({ ...cfg, maxRebuildPerDay: Number(e.target.value) })} /></Field>
+        <Field label="检测端口"><Input type="number" value={cfg.port} onChange={(e) => setCfg({ ...cfg, port: Number(e.target.value) })} disabled={loading} /></Field>
+        <Field label="检测间隔（秒）"><Input type="number" value={cfg.intervalSec} onChange={(e) => setCfg({ ...cfg, intervalSec: Number(e.target.value) })} disabled={loading} /></Field>
+        <Field label="失败阈值"><Input type="number" value={cfg.failThreshold} onChange={(e) => setCfg({ ...cfg, failThreshold: Number(e.target.value) })} disabled={loading} /></Field>
+        <Field label="每日重建上限"><Input type="number" value={cfg.maxRebuildPerDay} onChange={(e) => setCfg({ ...cfg, maxRebuildPerDay: Number(e.target.value) })} disabled={loading} /></Field>
       </div>
       <ModalFoot start>
         <Button variant="danger" onClick={del}>删除配置</Button>
@@ -277,11 +292,15 @@ function DdnsModal({ id }: { id: string }) {
   const [ttl, setTtl] = useState(300)
   const [proxied, setProxied] = useState(false)
   const [zones, setZones] = useState<{ id: string; name: string }[]>([])
+  const [loading, setLoading] = useState(true)
 
   useEffect(() => {
+    let alive = true
     api<{ zoneId?: string; hostname?: string; ttl?: number; proxied?: boolean }>('GET', `/api/instances/${encodeURIComponent(id)}/ddns`).then((d) => {
+      if (!alive) return
       setZoneId(d.zoneId || ''); setHostname(d.hostname || ''); setTtl(d.ttl || 300); setProxied(!!d.proxied)
-    }).catch(() => {})
+    }).catch(() => {}).finally(() => { if (alive) setLoading(false) })
+    return () => { alive = false }
   }, [id])
 
   const loadZones = async () => {
@@ -301,10 +320,10 @@ function DdnsModal({ id }: { id: string }) {
     <ModalShell onClose={closeModal}>
       <h2>DDNS · {id}</h2>
       {cf && !cf.configured && <Notice danger>尚未配置 Cloudflare 凭证——请先到「设置」页配置，否则同步会失败。</Notice>}
-      <Field label="Zone（域名）"><Input list="dl-zone" value={zoneId} onChange={(e) => setZoneId(e.target.value)} placeholder="Cloudflare 后台域名页复制 Zone ID，或在下方选择" /><datalist id="dl-zone">{zones.map((z) => <option key={z.id} value={z.id}>{z.name}</option>)}</datalist></Field>
+      <Field label="Zone（域名）"><Input list="dl-zone" value={zoneId} onChange={(e) => setZoneId(e.target.value)} placeholder="Cloudflare 后台域名页复制 Zone ID，或在下方选择" disabled={loading} /><datalist id="dl-zone">{zones.map((z) => <option key={z.id} value={z.id}>{z.name}</option>)}</datalist></Field>
       <div className="grid-2">
-        <Field label="主机名（如 node1）"><Input value={hostname} onChange={(e) => setHostname(e.target.value)} placeholder="最终记录 node1.你的域名" /></Field>
-        <Field label="TTL（秒，1=Auto）"><Input type="number" value={ttl} onChange={(e) => setTtl(Number(e.target.value))} /></Field>
+        <Field label="主机名（如 node1）"><Input value={hostname} onChange={(e) => setHostname(e.target.value)} placeholder="最终记录 node1.你的域名" disabled={loading} /></Field>
+        <Field label="TTL（秒，1=Auto）"><Input type="number" value={ttl} onChange={(e) => setTtl(Number(e.target.value))} disabled={loading} /></Field>
       </div>
       <label className="check"><input type="checkbox" checked={proxied} onChange={(e) => setProxied(e.target.checked)} /><span>橙云代理（Proxied）：流量经 Cloudflare，隐藏源站 IP</span></label>
       <Notice>实例当前 IP：<span className="mono">{inst?.mainIp || '未知'}</span></Notice>
@@ -359,9 +378,19 @@ function AddKeyModal() {
 // ---------- Cloudflare / Telegram ----------
 
 function CfModal() {
-  const { cf, closeModal, pushToast, loadSettings } = useApp()
+  const { closeModal, pushToast, loadSettings } = useApp()
+  const [cf, setCf] = useState<CfConfig | null>(null)
+  const [loading, setLoading] = useState(true)
   const [email, setEmail] = useState('')
   const [key, setKey] = useState('')
+  useEffect(() => {
+    let alive = true
+    api<CfConfig>('GET', '/api/cf')
+      .then((d) => { if (alive) { setCf(d); setEmail(d.email || '') } })
+      .catch(() => {})
+      .finally(() => { if (alive) setLoading(false) })
+    return () => { alive = false }
+  }, [])
   const save = async () => {
     if (!email.trim() || !key.trim()) { pushToast('邮箱与 API Key 都必填', true); return }
     try { await api('PUT', '/api/cf', { email: email.trim(), key: key.trim() }); pushToast('Cloudflare 凭证已保存'); closeModal(); loadSettings() }
@@ -370,8 +399,8 @@ function CfModal() {
   return (
     <ModalShell onClose={closeModal}>
       <h2>Cloudflare 凭证</h2>
-      <Field label="邮箱"><Input value={email || cf?.email || ''} onChange={(e) => setEmail(e.target.value)} /></Field>
-      <Field label="API Key"><Input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={cf?.configured ? '已配置（******），留空不修改' : ''} /></Field>
+      <Field label="邮箱"><Input value={email || cf?.email || ''} onChange={(e) => setEmail(e.target.value)} disabled={loading} /></Field>
+      <Field label="API Key"><Input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={cf?.configured ? '已配置（******），留空不修改' : ''} disabled={loading} /></Field>
       <ModalFoot><Button onClick={closeModal}>取消</Button><Button variant="primary" onClick={save}>保存</Button></ModalFoot>
     </ModalShell>
   )
@@ -386,10 +415,14 @@ function TgModal() {
   const [expireWarnDays, setExpireWarnDays] = useState(7)
   const [promoRemainPercent, setPromoRemainPercent] = useState(20)
   const [promoRunwayDays, setPromoRunwayDays] = useState(7)
+  const [loading, setLoading] = useState(true)
   useEffect(() => {
+    let alive = true
     api<{ enabled: boolean; chatId?: string; lowCredit?: number; expireWarnDays?: number; promoRemainPercent?: number; promoRunwayDays?: number }>('GET', '/api/tg').then((d) => {
+      if (!alive) return
       setEnabled(d.enabled); setChatId(d.chatId || ''); setLowCredit(d.lowCredit ?? 10); setExpireWarnDays(d.expireWarnDays ?? 7); setPromoRemainPercent(d.promoRemainPercent ?? 20); setPromoRunwayDays(d.promoRunwayDays ?? 7)
-    }).catch(() => {})
+    }).catch(() => {}).finally(() => { if (alive) setLoading(false) })
+    return () => { alive = false }
   }, [])
   const save = async () => {
     try { await api('PUT', '/api/tg', { botToken: botToken.trim() || undefined, chatId: chatId.trim() || undefined, enabled, lowCredit, expireWarnDays, promoRemainPercent, promoRunwayDays }); pushToast('Telegram 通知已保存'); closeModal(); loadSettings() }
@@ -398,13 +431,13 @@ function TgModal() {
   return (
     <ModalShell onClose={closeModal}>
       <h2>Telegram 通知</h2>
-      <Field label="Bot Token"><Input value={botToken} onChange={(e) => setBotToken(e.target.value)} placeholder={tg?.configured ? '已配置，留空不修改' : '@BotFather 获取'} /></Field>
-      <Field label="Chat ID"><Input value={chatId} onChange={(e) => setChatId(e.target.value)} placeholder="@userinfobot 获取" /></Field>
+      <Field label="Bot Token"><Input value={botToken} onChange={(e) => setBotToken(e.target.value)} placeholder={tg?.configured ? '已配置，留空不修改' : '@BotFather 获取'} disabled={loading} /></Field>
+      <Field label="Chat ID"><Input value={chatId} onChange={(e) => setChatId(e.target.value)} placeholder="@userinfobot 获取" disabled={loading} /></Field>
       <label className="check"><input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /><span>启用通知</span></label>
       <div className="grid-3">
-        <Field label="额度预警阈值（%）"><Input type="number" value={lowCredit} onChange={(e) => setLowCredit(Number(e.target.value))} /></Field>
-        <Field label="赠金到期预警（天）"><Input type="number" value={expireWarnDays} onChange={(e) => setExpireWarnDays(Number(e.target.value))} /></Field>
-        <Field label="赠金剩余预警（%）"><Input type="number" value={promoRemainPercent} onChange={(e) => setPromoRemainPercent(Number(e.target.value))} /></Field>
+        <Field label="额度预警阈值（%）"><Input type="number" value={lowCredit} onChange={(e) => setLowCredit(Number(e.target.value))} disabled={loading} /></Field>
+        <Field label="赠金到期预警（天）"><Input type="number" value={expireWarnDays} onChange={(e) => setExpireWarnDays(Number(e.target.value))} disabled={loading} /></Field>
+        <Field label="赠金剩余预警（%）"><Input type="number" value={promoRemainPercent} onChange={(e) => setPromoRemainPercent(Number(e.target.value))} disabled={loading} /></Field>
       </div>
       <ModalFoot><Button onClick={closeModal}>取消</Button><Button variant="primary" onClick={save}>保存</Button></ModalFoot>
     </ModalShell>

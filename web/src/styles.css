@@ -187,7 +187,7 @@ tbody tr:hover .row-actions, tbody tr:focus-within .row-actions { opacity: 1; }
   border-radius: var(--radius-s); background: var(--bg); color: var(--text); outline: none;
   transition: border-color .14s ease;
 }
-.input:disabled { color: var(--muted); background: var(--surface); }
+.input:disabled, .select:disabled, .textarea:disabled { color: var(--muted); background: var(--surface); opacity: .6; cursor: not-allowed; }
 .input:focus, .select:focus, .textarea:focus { border-color: var(--accent); }
 .input:-webkit-autofill,
 .input:-webkit-autofill:hover,

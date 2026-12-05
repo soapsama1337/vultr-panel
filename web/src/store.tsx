@@ -46,6 +46,8 @@ export interface AppValue {
   cf: CfConfig | null
   tg: TgConfig | null
   filter: { text: string; status: string }
+  instancesLoading: boolean
+  usersLoading: boolean
 
   toasts: ToastItem[]
   pushToast: (msg: string, bad?: boolean) => void
@@ -92,6 +94,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [cf, setCf] = useState<CfConfig | null>(null)
   const [tg, setTg] = useState<TgConfig | null>(null)
   const [filter, setFilter] = useState({ text: '', status: '' })
+  const [instancesLoading, setInstancesLoading] = useState(false)
+  const [usersLoading, setUsersLoading] = useState(false)
 
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const toastId = useRef(0)
@@ -130,6 +134,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const loadInstances = useCallback(async (silent = false) => {
+    setInstancesLoading(true)
     try {
       const d = await api<{ instances: Instance[] }>('GET', '/api/instances')
       setInstances(d.instances || [])
@@ -137,6 +142,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setKeys(ks)
       if (!options) { try { setOptions(await api<Options>('GET', '/api/account/options')) } catch { /* 价格可选 */ } }
     } catch (e) { if (!silent) pushToast((e as Error).message, true); return }
+    finally { setInstancesLoading(false) }
   }, [options, pushToast])
 
   const refresh = useCallback(async (keyId?: string) => {
@@ -179,6 +185,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setUsers(await api<User[]>('GET', '/api/users'))
       setGroups(await api<Group[]>('GET', '/api/groups'))
     } catch (e) { pushToast((e as Error).message, true) }
+    finally { setUsersLoading(false) }
   }, [pushToast])
 
   const loadSettings = useCallback(async () => {
@@ -245,7 +252,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const value: AppValue = {
     me, theme, toggleTheme,
     route, setRoute,
-    keys, instances, options, health, events, tasks, users, groups, cf, tg, filter,
+    keys, instances, options, health, events, tasks, users, groups, cf, tg, filter, instancesLoading, usersLoading,
     toasts, pushToast,
     modal, openModal, closeModal, confirm,
     boot, doLogin, doLogout, changePassword,
