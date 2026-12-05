@@ -944,6 +944,15 @@ func (s *Server) handleDeleteInstance(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// ensureShebang 确保开机脚本以 #!/bin/bash 开头，没有则自动补上。
+func ensureShebang(script string) string {
+	trimmed := strings.TrimLeft(script, "\r\n")
+	if !strings.HasPrefix(trimmed, "#!") {
+		return "#!/bin/bash\n" + script
+	}
+	return script
+}
+
 func (s *Server) handleGetScript(w http.ResponseWriter, r *http.Request) {
 	user := userFromCtx(r.Context())
 	keyID, inst, err := s.resolveInstance(user, r.PathValue("id"))
@@ -974,7 +983,7 @@ func (s *Server) handlePutScript(w http.ResponseWriter, r *http.Request) {
 		failErr(w, err)
 		return
 	}
-	s.store.SetScript(inst.ID, str(body["script"]))
+	s.store.SetScript(inst.ID, ensureShebang(str(body["script"])))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -1033,7 +1042,7 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		payload["default_password"] = pw
 	}
 	if ud := str(body["user_data"]); ud != "" {
-		payload["user_data"] = base64.StdEncoding.EncodeToString([]byte(ud))
+		payload["user_data"] = base64.StdEncoding.EncodeToString([]byte(ensureShebang(ud)))
 	}
 	if tags, ok := body["tags"].([]any); ok && len(tags) > 0 {
 		ts := make([]string, 0, len(tags))
