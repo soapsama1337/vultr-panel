@@ -1298,8 +1298,8 @@ func (s *Server) handlePutDDNS(w http.ResponseWriter, r *http.Request) {
 		failErr(w, err)
 		return
 	}
-	if str(body["zoneId"]) == "" || str(body["hostname"]) == "" {
-		fail(w, 400, "Zone ID 与主机名必填")
+	if str(body["hostname"]) == "" {
+		fail(w, 400, "主机名必填（Zone ID 留空则用全局默认 Zone）")
 		return
 	}
 	enabled := true
@@ -1308,9 +1308,14 @@ func (s *Server) handlePutDDNS(w http.ResponseWriter, r *http.Request) {
 	}
 	patch := map[string]any{
 		"enabled":  enabled,
-		"zoneId":   str(body["zoneId"]),
-		"zoneName": str(body["zoneName"]),
 		"hostname": str(body["hostname"]),
+	}
+	// zoneId / zoneName 传了才覆盖（留空 = 清除实例 Zone，回退全局默认）
+	if _, ok := body["zoneId"]; ok {
+		patch["zoneId"] = str(body["zoneId"])
+	}
+	if _, ok := body["zoneName"]; ok {
+		patch["zoneName"] = str(body["zoneName"])
 	}
 	if v, ok := body["ttl"].(float64); ok && v > 0 {
 		patch["ttl"] = v

@@ -309,7 +309,7 @@ function DdnsModal({ id }: { id: string }) {
   }
 
   const save = async () => {
-    if (!zoneId || !hostname.trim()) { pushToast('Zone ID 与主机名必填', true); return }
+    if (!hostname.trim()) { pushToast('主机名必填（Zone 留空则用全局默认 Zone）', true); return }
     try { await api('PUT', `/api/instances/${encodeURIComponent(id)}/ddns`, { enabled: true, zoneId, hostname: hostname.trim(), ttl, proxied }); pushToast('DDNS 配置已保存'); closeModal() }
     catch (e) { pushToast((e as Error).message, true) }
   }
@@ -320,7 +320,7 @@ function DdnsModal({ id }: { id: string }) {
     <ModalShell onClose={closeModal}>
       <h2>DDNS · {id}</h2>
       {cf && !cf.configured && <Notice danger>尚未配置 Cloudflare 凭证——请先到「设置」页配置，否则同步会失败。</Notice>}
-      <Field label="Zone（域名）"><Input list="dl-zone" value={zoneId} onChange={(e) => setZoneId(e.target.value)} placeholder="Cloudflare 后台域名页复制 Zone ID，或在下方选择" disabled={loading} /><datalist id="dl-zone">{zones.map((z) => <option key={z.id} value={z.id}>{z.name}</option>)}</datalist></Field>
+      <Field label="Zone（域名，留空用全局默认）"><Input list="dl-zone" value={zoneId} onChange={(e) => setZoneId(e.target.value)} placeholder={cf?.zoneId ? `留空使用全局默认：${cf.zoneName || cf.zoneId}` : 'Cloudflare 后台域名页复制 Zone ID，或在下方选择'} disabled={loading} /><datalist id="dl-zone">{zones.map((z) => <option key={z.id} value={z.id}>{z.name}</option>)}</datalist></Field>
       <div className="grid-2">
         <Field label="主机名（如 node1）"><Input value={hostname} onChange={(e) => setHostname(e.target.value)} placeholder="最终记录 node1.你的域名" disabled={loading} /></Field>
         <Field label="TTL（秒，1=Auto）"><Input type="number" value={ttl} onChange={(e) => setTtl(Number(e.target.value))} disabled={loading} /></Field>
@@ -383,17 +383,18 @@ function CfModal() {
   const [loading, setLoading] = useState(true)
   const [email, setEmail] = useState('')
   const [key, setKey] = useState('')
+  const [zoneId, setZoneId] = useState('')
   useEffect(() => {
     let alive = true
     api<CfConfig>('GET', '/api/cf')
-      .then((d) => { if (alive) { setCf(d); setEmail(d.email || '') } })
+      .then((d) => { if (alive) { setCf(d); setEmail(d.email || ''); setZoneId(d.zoneId || '') } })
       .catch(() => {})
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
   }, [])
   const save = async () => {
     if (!email.trim() && !key.trim()) { pushToast('邮箱与 API Key 至少填一项（仅用 Token 时邮箱留空）', true); return }
-    try { await api('PUT', '/api/cf', { email: email.trim(), apiKey: key.trim() }); pushToast('Cloudflare 凭证已保存'); closeModal(); loadSettings() }
+    try { await api('PUT', '/api/cf', { email: email.trim(), apiKey: key.trim(), zoneId: zoneId.trim() }); pushToast('Cloudflare 凭证已保存'); closeModal(); loadSettings() }
     catch (e) { pushToast((e as Error).message, true) }
   }
   return (
@@ -402,6 +403,9 @@ function CfModal() {
       <Field label="邮箱（Token 模式留空）"><Input value={email || cf?.email || ''} onChange={(e) => setEmail(e.target.value)} disabled={loading} /></Field>
       <Field label="API Key / Token" hint={cf?.configured ? '已配置（******），留空不修改；填 Token 则无需邮箱' : 'Global API Key 需配邮箱；Scoped Token（cfut_ 开头）直接粘贴即可'}>
         <Input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={cf?.configured ? '已配置（******），留空不修改' : ''} disabled={loading} />
+      </Field>
+      <Field label="全局默认 Zone ID（可选）" hint={cf?.zoneId ? `实例 DDNS 未单独设置 Zone 时使用：${cf.zoneName || cf.zoneId}` : '实例 DDNS 未单独设置 Zone ID 时回退到此全局默认'}>
+        <Input value={zoneId} onChange={(e) => setZoneId(e.target.value)} placeholder="Cloudflare 后台域名页复制 Zone ID" disabled={loading} />
       </Field>
       <ModalFoot><Button onClick={closeModal}>取消</Button><Button variant="primary" onClick={save}>保存</Button></ModalFoot>
     </ModalShell>

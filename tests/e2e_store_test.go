@@ -140,3 +140,45 @@ func TestDDNSSkipsSyncWhenIPUnchanged(t *testing.T) {
 		t.Errorf("IP 未变仍打 Cloudflare（跳过失效）: gets=%d writes=%d", got, cfMock.Writes())
 	}
 }
+
+// TestDDNSGlobalZoneFallback 回归：实例 DDNS 未设置 zoneId 时回退全局默认 Zone；
+// 实例单独设置 zoneId 时优先用实例的。
+func TestDDNSGlobalZoneFallback(t *testing.T) {
+	cfMock := NewMockCloudflare()
+	orig := cf.BaseURL
+	cf.BaseURL = cfMock.Start()
+	t.Cleanup(func() { cf.BaseURL = orig })
+	t.Cleanup(cfMock.Close)
+
+	h := newHarness(t)
+	h.login()
+	tok := h.call("POST", "/api/account/tokens", map[string]any{"label": "mock", "apiKey": "MOCK-TOKEN-5678"})
+	keyID, _ := tok["id"].(string)
+	inst := h.call("POST", "/api/account/instances", map[string]any{
+		"keyId": keyID, "region": "nrt", "plan": "vc2-1c-2gb",
+		"os_id": float64(1743), "label": "ddns-zone",
+	})
+	task := h.waitTask(inst["taskId"].(string), "创建实例")
+	instID, _ := task["instanceId"].(string)
+
+	// 全局默认 Zone（只配 zoneId，不配 zoneName）
+	h.call("PUT", "/api/cf", map[string]any{"email": "", "apiKey": "cfut_mock_token", "zoneId": "zone-global"})
+
+	// 实例 DDNS 不填 zoneId → 应回退全局 zone-global
+	h.call("PUT", "/api/instances/"+instID+"/ddns", map[string]any{
+		"enabled": true, "hostname": "node1", "ttl": float64(300),
+	})
+	h.call("POST", "/api/instances/"+instID+"/ddns/sync", nil)
+	if z := cfMock.LastZone(); z != "zone-global" {
+		t.Errorf("未设实例 Zone 应回退全局 zone-global，实际 %q", z)
+	}
+
+	// 实例单独设置 zoneId → 优先实例的
+	h.call("PUT", "/api/instances/"+instID+"/ddns", map[string]any{
+		"enabled": true, "zoneId": "zone-1", "hostname": "node2", "ttl": float64(300),
+	})
+	h.call("POST", "/api/instances/"+instID+"/ddns/sync", nil)
+	if z := cfMock.LastZone(); z != "zone-1" {
+		t.Errorf("实例 Zone 应优先于全局，实际 %q", z)
+	}
+}

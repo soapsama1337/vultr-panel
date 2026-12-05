@@ -656,7 +656,7 @@ const ddnsSyncInterval = 5 * time.Minute
 // SyncDDNSFor 立即同步单个实例的 DDNS（重建完成后调用，不等周期）。
 func (m *Monitor) SyncDDNSFor(instanceID string) {
 	cfg := m.deps.Store.GetDDNS(instanceID)
-	if cfg == nil || !cfg.Enabled || cfg.ZoneID == "" || cfg.Hostname == "" {
+	if cfg == nil || !cfg.Enabled || cfg.Hostname == "" {
 		return
 	}
 	m.syncDDNS(cfg, true)
@@ -665,7 +665,7 @@ func (m *Monitor) SyncDDNSFor(instanceID string) {
 // ddnsTick 周期性同步所有启用 DDNS 的实例：实例 IP 与 DNS 记录不一致时更新。
 func (m *Monitor) ddnsTick() {
 	for _, cfg := range m.deps.Store.ListDDNS() {
-		if !cfg.Enabled || cfg.ZoneID == "" || cfg.Hostname == "" {
+		if !cfg.Enabled || cfg.Hostname == "" {
 			continue
 		}
 		now := time.Now().UnixMilli()
@@ -726,11 +726,28 @@ func (m *Monitor) syncDDNS(cfg *store.DDNSConfig, force bool) {
 	if !force && cfg.LastIP != "" && cfg.LastIP == inst.MainIP {
 		return
 	}
+	// Zone 解析：实例优先，未设置则回退全局默认 Zone
+	zoneID := cfg.ZoneID
 	zoneLabel := cfg.ZoneName
-	if zoneLabel == "" {
-		zoneLabel = cfg.ZoneID
+	if zoneID == "" {
+		if pub := m.deps.Store.PublicCF(); pub.ZoneID != "" {
+			zoneID = pub.ZoneID
+			if zoneLabel == "" {
+				zoneLabel = pub.ZoneName
+			}
+		}
 	}
-	newIP, err := client.UpsertRecord(cfg.ZoneID, cfg.Hostname, inst.MainIP, cfg.TTL, cfg.Proxied)
+	if zoneLabel == "" {
+		zoneLabel = zoneID // 未配置名称时用 Zone ID 显示
+	}
+	if zoneID == "" {
+		m.deps.Store.PatchDDNS(cfg.InstanceID, map[string]any{
+			"lastSyncAt": float64(now),
+			"lastStatus": "未配置 Zone", "lastError": "实例未设置 Zone ID，全局设置里也没有默认 Zone（Zone ID 与主机名至少配一项）",
+		}, true)
+		return
+	}
+	newIP, err := client.UpsertRecord(zoneID, cfg.Hostname, inst.MainIP, cfg.TTL, cfg.Proxied)
 	if err != nil {
 		m.deps.Store.PatchDDNS(cfg.InstanceID, map[string]any{
 			"lastSyncAt": float64(now), "lastStatus": "同步失败",

@@ -281,7 +281,8 @@ API 拉取失败的那一轮不动手（绝不基于陈旧数据误重建）。�
 首次配置填四项（Cloudflare 凭证全局存一次，所有实例共用）：
 
 - **Cloudflare 邮箱 + API Key / Token**：邮箱 + Global API Key，或直接填 scoped Token（`Edit zone DNS` 权限）；Token 模式邮箱可留空。API Key 加密存储不回显，留空 = 保留原值
-- **Zone ID**：Cloudflare 后台域名页复制 Zone ID；点「载入 Zone」可拉取账号下所有域名供选择
+- **全局默认 Zone ID（可选）**：在 Cloudflare 凭证设置里填一次；实例 DDNS 未单独设置 Zone ID 时自动回退到它，实例单独设置则优先
+- **Zone ID**：实例 DDNS 弹窗里填（留空则用全局默认）；Cloudflare 后台域名页复制 Zone ID；点「载入 Zone」可拉取账号下所有域名供选择
 - **主机名**：如 `node1`，最终记录为 `node1.<你的域名>`
 - **TTL**：默认 300 秒，`1` = Auto
 - **橙云代理（Proxied）**：勾选后流量经 Cloudflare，隐藏源站 IP

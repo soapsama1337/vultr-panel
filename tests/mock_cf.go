@@ -11,12 +11,13 @@ import (
 // MockCloudflare 是极简 Cloudflare API mock（DDNS 同步测试用）。
 // 记录 DNS 记录查询/写入次数，供断言「IP 未变时跳过同步」。
 type MockCloudflare struct {
-	srv     *http.Server
-	baseURL string
-	mu      sync.Mutex
-	records map[string]map[string]map[string]any // zoneID → name → record
-	gets    atomic.Int64
-	writes  atomic.Int64
+	srv      *http.Server
+	baseURL  string
+	mu       sync.Mutex
+	records  map[string]map[string]map[string]any // zoneID → name → record
+	gets     atomic.Int64
+	writes   atomic.Int64
+	lastZone atomic.Value // 最近操作的 Zone ID（string）
 }
 
 func NewMockCloudflare() *MockCloudflare {
@@ -47,6 +48,14 @@ func (m *MockCloudflare) Close() {
 func (m *MockCloudflare) Gets() int64   { return m.gets.Load() }
 func (m *MockCloudflare) Writes() int64 { return m.writes.Load() }
 
+// LastZone 返回最近一次 DNS 记录操作的 Zone ID（断言「用了哪个 Zone」）。
+func (m *MockCloudflare) LastZone() string {
+	if s, ok := m.lastZone.Load().(string); ok {
+		return s
+	}
+	return ""
+}
+
 func (m *MockCloudflare) handleZones(w http.ResponseWriter, r *http.Request) {
 	writeJSON2(w, 200, map[string]any{"success": true, "result": []map[string]any{
 		{"id": "zone-1", "name": "example.com"},
@@ -63,6 +72,7 @@ func (m *MockCloudflare) handleRecords(w http.ResponseWriter, r *http.Request) {
 	zoneID, name := parts[0], r.URL.Query().Get("name")
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.lastZone.Store(zoneID)
 	switch r.Method {
 	case "GET":
 		m.gets.Add(1)

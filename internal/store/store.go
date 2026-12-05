@@ -315,6 +315,9 @@ type CFConfig struct {
 	Enc   Blob   `json:"enc"` // API Key / Token（AES-256-GCM）
 	// Configured 表示已配置过 Key（公开视图用，Key 本身不回显）。
 	Configured bool `json:"configured,omitempty"`
+	// ZoneID/ZoneName 是全局默认 Zone：实例 DDNS 未单独设置 zoneId 时回退到全局。
+	ZoneID   string `json:"zoneId,omitempty"`
+	ZoneName string `json:"zoneName,omitempty"`
 }
 
 // TGConfig 是 Telegram 通知配置（Bot Token 加密落盘，绝不回显）。
@@ -1469,6 +1472,12 @@ func (s *Store) SetCF(cfg map[string]any) (*CFConfig, error) {
 	}
 	if v, ok := cfg["email"].(string); ok {
 		cur.Email = v
+	}
+	if v, ok := cfg["zoneId"].(string); ok {
+		cur.ZoneID = v
+	}
+	if v, ok := cfg["zoneName"].(string); ok {
+		cur.ZoneName = v
 	}
 	if v, ok := cfg["apiKey"].(string); ok && v != "" {
 		cur.Enc = encrypt(v, s.encKey)

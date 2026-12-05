@@ -85,6 +85,8 @@ export interface User {
 export interface CfConfig {
   configured: boolean
   email?: string
+  zoneId?: string
+  zoneName?: string
 }
 export interface TgConfig {
   configured: boolean
