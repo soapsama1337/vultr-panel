@@ -1,6 +1,15 @@
 # syntax=docker/dockerfile:1
 
-# ── 构建阶段 ──────────────────────────────────────────────
+# ── 前端构建阶段 ──────────────────────────────────────────
+FROM node:22-alpine AS frontend
+
+WORKDIR /web
+COPY web/package.json web/package-lock.json* ./
+RUN npm install
+COPY web/ .
+RUN npm run build
+
+# ── Go 构建阶段 ──────────────────────────────────────────
 FROM golang:1.26-alpine AS builder
 
 # 唯一外部依赖 golang.org/x/crypto/scrypt，CGO 禁用保证静态二进制
@@ -14,6 +23,9 @@ RUN go mod download
 
 # 拷源码编译面板二进制
 COPY . .
+
+# 把前端构建产物覆盖到 web/dist（替换 .gitkeep 占位）
+COPY --from=frontend /web/dist ./web/dist
 
 RUN go build -trimpath -ldflags="-s -w" -o /out/panel ./cmd/panel
 
