@@ -290,7 +290,32 @@ html.modal-open, html.modal-open body { overflow: hidden; }
 .toast.bad { border-color: var(--danger); color: var(--danger); }
 
 /* ---------- 加载占位 ---------- */
-.loading { padding: 64px 0; text-align: center; color: var(--muted); }
+.loading { padding: 64px 0; text-align: center; color: var(--muted); display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.spinner {
+  width: 22px; height: 22px; border-radius: 50%;
+  border: 2px solid var(--line); border-top-color: var(--accent);
+  animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg) } }
+
+/* 骨架屏：数据未返回时的占位行 */
+.sk {
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  position: relative; overflow: hidden;
+}
+.sk::after {
+  content: ''; position: absolute; inset: 0;
+  background: linear-gradient(90deg, transparent, var(--bg), transparent);
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+@keyframes shimmer { from { transform: translateX(-100%) } to { transform: translateX(100%) } }
+.sk-row { display: flex; align-items: center; gap: 24px; padding: 16px 0; border-bottom: 1px solid var(--line); }
+.sk-row:last-child { border-bottom: none; }
+.sk-title { width: 180px; height: 14px; }
+.sk-sub { width: 260px; height: 10px; margin-top: 6px; }
+.sk-pill { width: 88px; height: 22px; border-radius: var(--radius-s); flex: none; }
+.sk-float { width: 110px; flex: none; }
 
 @media (max-width: 900px) {
   .sidebar { position: static; width: 100%; }

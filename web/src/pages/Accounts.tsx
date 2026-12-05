@@ -80,7 +80,7 @@ function KeyRow({ k }: { k: Key }) {
 }
 
 export function Accounts() {
-  const { keys, openModal, loadAccounts } = useApp()
+  const { keys, openModal, loadAccounts, accountsLoading } = useApp()
   useEffect(() => { loadAccounts() }, [loadAccounts])
   return (
     <>
@@ -92,10 +92,27 @@ export function Accounts() {
         </div>
       </div>
 
-      <div className="rows">
-        {keys.map((k) => <KeyRow key={k.id} k={k} />)}
-        {keys.length === 0 && <div className="empty">还没有绑定 API Key</div>}
-      </div>
+      {accountsLoading
+        ? (
+          <div className="rows">
+            {[0, 1, 2].map((i) => (
+              <div className="sk-row" key={i}>
+                <div className="grow">
+                  <div className="sk sk-title" />
+                  <div className="sk sk-sub" />
+                </div>
+                <div className="sk sk-pill" />
+                <div className="sk sk-float" />
+              </div>
+            ))}
+          </div>
+        )
+        : (
+          <div className="rows">
+            {keys.map((k) => <KeyRow key={k.id} k={k} />)}
+            {keys.length === 0 && <div className="empty">还没有绑定 API Key</div>}
+          </div>
+        )}
 
     </>
   )

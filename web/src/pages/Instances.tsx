@@ -15,6 +15,33 @@ function statusPill(i: Instance) {
   return <Pill>{i.powerStatus || i.status || '未知'}</Pill>
 }
 
+// 首次加载时的表格骨架
+function SkeletonTable() {
+  return (
+    <table>
+      <thead>
+        <tr>
+          <th style={{ width: '24%' }}>实例</th><th>状态</th><th>地区</th><th>套餐</th><th>系统</th><th>公网 IP</th>
+          <th style={{ textAlign: 'right' }}>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {[0, 1, 2, 3, 4].map((r) => (
+          <tr key={r}>
+            <td><div className="sk sk-title" /><div className="sk sk-sub" /></td>
+            <td><div className="sk sk-pill" /></td>
+            <td><div className="sk" style={{ width: 110 }} /></td>
+            <td><div className="sk" style={{ width: 90 }} /></td>
+            <td><div className="sk" style={{ width: 120 }} /></td>
+            <td><div className="sk" style={{ width: 130 }} /></td>
+            <td style={{ textAlign: 'right' }}><div className="sk" style={{ width: 200 }} /></td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
 function InstanceTable({ rows }: { rows: Instance[] }) {
   const { powerAction, openModal, confirm, pushToast, loadInstances } = useApp()
   return (
@@ -143,7 +170,7 @@ export function Instances() {
       <div className="page-head">
         <h1>实例</h1>
         <div className="page-actions">
-          <Button onClick={() => refresh()}>刷新</Button>
+          <Button onClick={() => refresh()} disabled={instancesLoading}>刷新</Button>
           <Button variant="primary" onClick={() => openModal('create')}>新建实例</Button>
         </div>
       </div>
@@ -167,22 +194,24 @@ export function Instances() {
         </Select>
       </div>
 
-      {groups.length === 0 ? (
-        <div className="empty">没有匹配的实例</div>
-      ) : (
-        groups.map(([kid, g]) => (
-          <section className="group" key={kid}>
-            <div className="group-head">
-              <h2>{g.label}</h2>
-              <span className="group-count">{g.rows.length} 台</span>
-              <Button variant="sm" onClick={() => refresh(kid)}>刷新此账号</Button>
-            </div>
-            <InstanceTable rows={g.rows} />
-          </section>
-        ))
-      )}
+      {instancesLoading
+        ? <SkeletonTable />
+        : groups.length === 0
+          ? <div className="empty">没有匹配的实例</div>
+          : (
+            groups.map(([kid, g]) => (
+              <section className="group" key={kid}>
+                <div className="group-head">
+                  <h2>{g.label}</h2>
+                  <span className="group-count">{g.rows.length} 台</span>
+                  <Button variant="sm" onClick={() => refresh(kid)}>刷新此账号</Button>
+                </div>
+                <InstanceTable rows={g.rows} />
+              </section>
+            ))
+          )}
 
-      {instances.length === 0 && (
+      {!instancesLoading && instances.length === 0 && (
         <div className="empty">列表为空，点击「刷新」从 Vultr 拉取实例</div>
       )}
     </>

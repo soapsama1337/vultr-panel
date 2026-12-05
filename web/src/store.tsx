@@ -47,7 +47,11 @@ export interface AppValue {
   tg: TgConfig | null
   filter: { text: string; status: string }
   instancesLoading: boolean
+  accountsLoading: boolean
+  tasksLoading: boolean
+  eventsLoading: boolean
   usersLoading: boolean
+  settingsLoading: boolean
 
   toasts: ToastItem[]
   pushToast: (msg: string, bad?: boolean) => void
@@ -95,7 +99,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [tg, setTg] = useState<TgConfig | null>(null)
   const [filter, setFilter] = useState({ text: '', status: '' })
   const [instancesLoading, setInstancesLoading] = useState(false)
+  const [accountsLoading, setAccountsLoading] = useState(false)
+  const [tasksLoading, setTasksLoading] = useState(false)
+  const [eventsLoading, setEventsLoading] = useState(false)
   const [usersLoading, setUsersLoading] = useState(false)
+  const [settingsLoading, setSettingsLoading] = useState(false)
 
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const toastId = useRef(0)
@@ -165,22 +173,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [loadInstances, pushToast])
 
   const loadAccounts = useCallback(async () => {
+    setAccountsLoading(true)
     try {
       const ks = await api<Key[]>('GET', '/api/account/tokens')
       setKeys(ks)
       setHealth(await api<Health[]>('GET', '/api/account/health'))
     } catch (e) { pushToast((e as Error).message, true) }
+    finally { setAccountsLoading(false) }
   }, [pushToast])
 
   const loadTasks = useCallback(async () => {
+    setTasksLoading(true)
     try { setTasks(await api<Task[]>('GET', '/api/tasks')) } catch (e) { pushToast((e as Error).message, true) }
+    finally { setTasksLoading(false) }
   }, [pushToast])
 
   const loadEvents = useCallback(async () => {
+    setEventsLoading(true)
     try { setEvents(await api<EventItem[]>('GET', '/api/events?limit=200')) } catch (e) { pushToast((e as Error).message, true) }
+    finally { setEventsLoading(false) }
   }, [pushToast])
 
   const loadUsers = useCallback(async () => {
+    setUsersLoading(true)
     try {
       setUsers(await api<User[]>('GET', '/api/users'))
       setGroups(await api<Group[]>('GET', '/api/groups'))
@@ -189,10 +204,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [pushToast])
 
   const loadSettings = useCallback(async () => {
+    setSettingsLoading(true)
     try {
       const [c, t] = await Promise.all([api<CfConfig>('GET', '/api/cf'), api<TgConfig>('GET', '/api/tg')])
       setCf(c); setTg(t)
     } catch (e) { pushToast((e as Error).message, true) }
+    finally { setSettingsLoading(false) }
   }, [pushToast])
 
   const doLogin = useCallback(async (username: string, password: string) => {
@@ -216,6 +233,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const boot = useCallback(async () => {
     try { setMe(await api<Me>('GET', '/api/auth/me')) } catch { setMe(null) }
     if (!me && route !== 'login') setRoute('login')
+  }, [me, route, setRoute])
+
+  // 已登录却停在登录页（如收藏夹直达 #/login）：直接回实例页
+  useEffect(() => {
+    if (me && route === 'login') setRoute('instances')
   }, [me, route, setRoute])
 
   // 401 全局兜底：会话过期回登录
@@ -252,7 +274,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const value: AppValue = {
     me, theme, toggleTheme,
     route, setRoute,
-    keys, instances, options, health, events, tasks, users, groups, cf, tg, filter, instancesLoading, usersLoading,
+    keys, instances, options, health, events, tasks, users, groups, cf, tg, filter,
+    instancesLoading, accountsLoading, tasksLoading, eventsLoading, usersLoading, settingsLoading,
     toasts, pushToast,
     modal, openModal, closeModal, confirm,
     boot, doLogin, doLogout, changePassword,

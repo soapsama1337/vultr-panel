@@ -12,33 +12,48 @@ function statePill(state: string) {
 }
 
 export function Tasks() {
-  const { tasks, loadTasks, openModal } = useApp()
+  const { tasks, loadTasks, openModal, tasksLoading } = useApp()
   useEffect(() => { loadTasks() }, [loadTasks])
 
   return (
     <>
       <div className="page-head">
         <h1>任务</h1>
-        <div className="page-actions"><Button onClick={() => loadTasks()}>刷新</Button></div>
+        <div className="page-actions"><Button onClick={() => loadTasks()} disabled={tasksLoading}>刷新</Button></div>
       </div>
-      {tasks.length === 0
-        ? <div className="empty">暂无任务</div>
-        : (
+      {tasksLoading
+        ? (
           <div className="rows">
-            {tasks.map((t) => (
-              <div className="row-item" key={t.id}>
+            {[0, 1, 2].map((i) => (
+              <div className="sk-row" key={i}>
                 <div className="grow">
-                  <div className="title">{t.label}</div>
-                  <div className="meta">{new Date(t.createdAt).toLocaleString()}{t.error ? ` · ${t.error}` : ''}</div>
+                  <div className="sk sk-title" />
+                  <div className="sk sk-sub" />
                 </div>
-                {statePill(t.state)}
-                <div className="row-actions">
-                  <Button variant="sm" onClick={() => openModal('task', { taskId: t.id })}>详情</Button>
-                </div>
+                <div className="sk sk-pill" />
+                <div className="sk sk-float" />
               </div>
             ))}
           </div>
-        )}
+        )
+        : tasks.length === 0
+          ? <div className="empty">暂无任务</div>
+          : (
+            <div className="rows">
+              {tasks.map((t) => (
+                <div className="row-item" key={t.id}>
+                  <div className="grow">
+                    <div className="title">{t.label}</div>
+                    <div className="meta">{new Date(t.createdAt).toLocaleString()}{t.error ? ` · ${t.error}` : ''}</div>
+                  </div>
+                  {statePill(t.state)}
+                  <div className="row-actions">
+                    <Button variant="sm" onClick={() => openModal('task', { taskId: t.id })}>详情</Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
     </>
   )
 }

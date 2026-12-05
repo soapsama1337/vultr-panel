@@ -10,7 +10,7 @@ const PERM_ZH: Record<string, string> = {
 }
 
 export function Users() {
-  const { users, groups, loadUsers, openModal, confirm, pushToast, me } = useApp()
+  const { users, groups, loadUsers, openModal, confirm, pushToast, me, usersLoading } = useApp()
   useEffect(() => { loadUsers() }, [loadUsers])
 
   // 行内改权限组：选中先本地暂存，点「应用」才提交，避免下拉误触立即改权限
@@ -50,9 +50,23 @@ export function Users() {
         <h1>用户</h1>
         <div className="page-actions"><Button variant="primary" onClick={() => openModal('user')}>新建用户</Button></div>
       </div>
-      {users.length === 0
-        ? <div className="empty">暂无用户</div>
-        : (
+      {usersLoading
+        ? (
+          <div className="rows">
+            {[0, 1, 2].map((i) => (
+              <div className="sk-row" key={i}>
+                <div className="grow">
+                  <div className="sk sk-title" />
+                  <div className="sk sk-sub" />
+                </div>
+                <div className="sk sk-float" />
+              </div>
+            ))}
+          </div>
+        )
+        : users.length === 0
+          ? <div className="empty">暂无用户</div>
+          : (
           <div className="rows">
             {users.map((u) => {
               const sel = pending[u.id] ?? u.groupId

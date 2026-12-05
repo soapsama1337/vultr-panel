@@ -54,7 +54,12 @@ export function Empty({ children }: { children: React.ReactNode }) {
 }
 
 export function Loading() {
-  return <div className="loading">加载中…</div>
+  return (
+    <div className="loading" role="status" aria-live="polite">
+      <span className="spinner" />
+      <span>加载中…</span>
+    </div>
+  )
 }
 
 // 弹窗外壳：遮罩 + 滚动锁 + Esc 关闭
