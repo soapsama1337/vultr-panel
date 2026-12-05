@@ -200,16 +200,37 @@ function ScriptModal({ id }: { id: string }) {
 function PasswordModal({ id }: { id: string }) {
   const { closeModal, pushToast } = useApp()
   const [pass, setPass] = useState('')
-  const save = async () => {
-    if (!pass) { pushToast('请输入新密码', true); return }
-    try { await api('POST', `/api/instances/${encodeURIComponent(id)}/password`, { password: pass }); pushToast('密码已重置'); closeModal() }
-    catch (e) { pushToast((e as Error).message, true) }
+  const [note, setNote] = useState('')
+  const [loading, setLoading] = useState(true)
+  useEffect(() => {
+    let alive = true
+    api<{ password?: string; note?: string }>('GET', `/api/instances/${encodeURIComponent(id)}/password`)
+      .then((d) => { if (!alive) return; setPass(d.password || ''); setNote(d.note || '') })
+      .catch((e) => { if (alive) setNote((e as Error).message) })
+      .finally(() => { if (alive) setLoading(false) })
+    return () => { alive = false }
+  }, [id])
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(pass); pushToast('已复制') }
+    catch { pushToast('复制失败，请手动选择', true) }
   }
   return (
     <ModalShell onClose={closeModal}>
-      <h2>重置 root 密码</h2>
-      <Field label="新密码"><Input type="password" value={pass} onChange={(e) => setPass(e.target.value)} /></Field>
-      <ModalFoot><Button onClick={closeModal}>取消</Button><Button variant="primary" onClick={save}>重置</Button></ModalFoot>
+      <h2>初始 root 密码</h2>
+      {loading ? <div className="loading">读取中…</div> : pass ? (
+        <>
+          <Notice><span className="mono" style={{ fontSize: 16 }}>{pass}</span></Notice>
+          <ModalFoot>
+            <Button onClick={copy}>复制密码</Button>
+            <Button variant="primary" onClick={closeModal}>关闭</Button>
+          </ModalFoot>
+        </>
+      ) : (
+        <>
+          <Notice danger>{note || '未保存初始密码'}</Notice>
+          <ModalFoot><Button variant="primary" onClick={closeModal}>关闭</Button></ModalFoot>
+        </>
+      )}
     </ModalShell>
   )
 }
