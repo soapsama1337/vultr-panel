@@ -14,7 +14,8 @@ import (
 	"net/url"
 )
 
-const baseURL = "https://api.cloudflare.com/client/v4"
+// BaseURL 是 API 根地址（默认 Cloudflare 官方端点；测试可注入 mock）。
+var BaseURL = "https://api.cloudflare.com/client/v4"
 
 // Client 是 Cloudflare API 客户端。
 type Client struct {
@@ -47,7 +48,7 @@ func (c *Client) do(method, path string, body any) (map[string]any, error) {
 		}
 		rdr = bytes.NewReader(b)
 	}
-	req, err := http.NewRequest(method, baseURL+path, rdr)
+	req, err := http.NewRequest(method, BaseURL+path, rdr)
 	if err != nil {
 		return nil, err
 	}

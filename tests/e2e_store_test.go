@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"vultr-panel/internal/cf"
 	"vultr-panel/internal/store"
 )
 
@@ -93,5 +95,48 @@ func TestDDNSMigratesFromV1(t *testing.T) {
 	}
 	if !got.Enabled || got.ZoneID != "zone-1" || got.Hostname != "node1" {
 		t.Errorf("v1 迁移后 DDNS 配置内容不完整: %+v", got)
+	}
+}
+
+// TestDDNSSkipsSyncWhenIPUnchanged 回归：IP 未变化时周期同步不得打 Cloudflare API。
+// 手动「立即同步」仍校验一次（可修复记录被外部改动的情况）。
+func TestDDNSSkipsSyncWhenIPUnchanged(t *testing.T) {
+	cfMock := NewMockCloudflare()
+	orig := cf.BaseURL
+	cf.BaseURL = cfMock.Start()
+	t.Cleanup(func() { cf.BaseURL = orig })
+	t.Cleanup(cfMock.Close)
+
+	h := newHarness(t)
+	h.login()
+	tok := h.call("POST", "/api/account/tokens", map[string]any{"label": "mock", "apiKey": "MOCK-TOKEN-5678"})
+	keyID, _ := tok["id"].(string)
+	inst := h.call("POST", "/api/account/instances", map[string]any{
+		"keyId": keyID, "region": "nrt", "plan": "vc2-1c-2gb",
+		"os_id": float64(1743), "label": "ddns-skip",
+	})
+	task := h.waitTask(inst["taskId"].(string), "创建实例")
+	instID, _ := task["instanceId"].(string)
+
+	// Cloudflare 配置（Token 模式，邮箱空）+ DDNS 配置
+	h.call("PUT", "/api/cf", map[string]any{"email": "", "apiKey": "cfut_mock_token"})
+	h.call("PUT", "/api/instances/"+instID+"/ddns", map[string]any{
+		"enabled": true, "zoneId": "zone-1", "hostname": "node1", "ttl": float64(300),
+	})
+
+	// 手动同步（force）：首次无 lastIp → 打 CF 并记录 lastIp
+	h.call("POST", "/api/instances/"+instID+"/ddns/sync", nil)
+	if got := cfMock.Gets(); got != 1 {
+		t.Errorf("首次同步应查询 1 次 DNS 记录，实际 %d", got)
+	}
+	cfg := h.call("GET", "/api/instances/"+instID+"/ddns", nil)
+	if ip, _ := cfg["lastIp"].(string); ip == "" {
+		t.Errorf("同步成功应记录 lastIp: %v", cfg)
+	}
+
+	// 等监测 tick（IP 未变）：CF 查询次数必须保持 1（跳过生效）
+	time.Sleep(4 * time.Second)
+	if got := cfMock.Gets(); got != 1 {
+		t.Errorf("IP 未变仍打 Cloudflare（跳过失效）: gets=%d writes=%d", got, cfMock.Writes())
 	}
 }

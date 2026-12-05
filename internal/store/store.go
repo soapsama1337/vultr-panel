@@ -304,6 +304,8 @@ type DDNSConfig struct {
 	LastSyncAt int64  `json:"lastSyncAt"`
 	LastStatus string `json:"lastStatus"`
 	LastError  string `json:"lastError"`
+	// LastIP 是上次成功同步时实例的公网 IP：周期同步比对，一致则跳过 Cloudflare API。
+	LastIP string `json:"lastIp,omitempty"`
 }
 
 // CFConfig 是 Cloudflare 全局凭证（Global API Key 或 scoped Token，加密落盘）。
@@ -1407,6 +1409,9 @@ func (s *Store) PatchDDNS(id string, patch map[string]any, persist bool) *DDNSCo
 	}
 	if v, ok := patch["lastError"].(string); ok {
 		c.LastError = v
+	}
+	if v, ok := patch["lastIp"].(string); ok {
+		c.LastIP = v
 	}
 	if v, ok := patch["enabled"].(bool); ok {
 		c.Enabled = v

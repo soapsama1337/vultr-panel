@@ -721,6 +721,11 @@ func (m *Monitor) syncDDNS(cfg *store.DDNSConfig, force bool) {
 		}, true)
 		return
 	}
+	// IP 未变化：周期同步直接跳过 Cloudflare API（记录必然一致，连查询都省）；
+	// 手动同步（force）仍校验一次，可修复记录被外部改动/删除的情况。
+	if !force && cfg.LastIP != "" && cfg.LastIP == inst.MainIP {
+		return
+	}
 	zoneLabel := cfg.ZoneName
 	if zoneLabel == "" {
 		zoneLabel = cfg.ZoneID
@@ -737,6 +742,7 @@ func (m *Monitor) syncDDNS(cfg *store.DDNSConfig, force bool) {
 	}
 	m.deps.Store.PatchDDNS(cfg.InstanceID, map[string]any{
 		"lastSyncAt": float64(now), "lastStatus": "已同步", "lastError": "",
+		"lastIp": inst.MainIP,
 	}, true)
 	m.deps.Store.AddEvent("ddns", "info",
 		fmt.Sprintf("实例 %s DDNS 已同步：%s.%s → %s", cfg.InstanceID, cfg.Hostname, zoneLabel, newIP))
