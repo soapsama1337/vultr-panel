@@ -392,15 +392,17 @@ function CfModal() {
     return () => { alive = false }
   }, [])
   const save = async () => {
-    if (!email.trim() || !key.trim()) { pushToast('邮箱与 API Key 都必填', true); return }
+    if (!email.trim() && !key.trim()) { pushToast('邮箱与 API Key 至少填一项（仅用 Token 时邮箱留空）', true); return }
     try { await api('PUT', '/api/cf', { email: email.trim(), key: key.trim() }); pushToast('Cloudflare 凭证已保存'); closeModal(); loadSettings() }
     catch (e) { pushToast((e as Error).message, true) }
   }
   return (
     <ModalShell onClose={closeModal}>
       <h2>Cloudflare 凭证</h2>
-      <Field label="邮箱"><Input value={email || cf?.email || ''} onChange={(e) => setEmail(e.target.value)} disabled={loading} /></Field>
-      <Field label="API Key"><Input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={cf?.configured ? '已配置（******），留空不修改' : ''} disabled={loading} /></Field>
+      <Field label="邮箱（Token 模式留空）"><Input value={email || cf?.email || ''} onChange={(e) => setEmail(e.target.value)} disabled={loading} /></Field>
+      <Field label="API Key / Token" hint={cf?.configured ? '已配置（******），留空不修改；填 Token 则无需邮箱' : 'Global API Key 需配邮箱；Scoped Token（cfut_ 开头）直接粘贴即可'}>
+        <Input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={cf?.configured ? '已配置（******），留空不修改' : ''} disabled={loading} />
+      </Field>
       <ModalFoot><Button onClick={closeModal}>取消</Button><Button variant="primary" onClick={save}>保存</Button></ModalFoot>
     </ModalShell>
   )

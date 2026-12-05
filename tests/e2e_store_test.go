@@ -1,0 +1,97 @@
+package tests
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"vultr-panel/internal/store"
+)
+
+// TestDDNSPersistsAcrossRestart 回归：DDNS 配置必须跨重启保留。
+// Open 对所有状态文件（含 v2）都走 migrateV1，曾漏拷 DDNS 字段，
+// 导致每次重启面板 DDNS 配置全部丢失（脚本/自愈/密码都在，唯独 DDNS 消失）。
+func TestDDNSPersistsAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "state.json")
+	secretPath := filepath.Join(dir, "state.key")
+
+	st, err := store.Open(statePath, secretPath, "")
+	if err != nil {
+		t.Fatalf("首次打开状态失败: %v", err)
+	}
+	if _, err := st.SetDDNS("inst-1", map[string]any{
+		"enabled": true, "zoneId": "zone-1", "zoneName": "example.com",
+		"hostname": "node1", "ttl": float64(600), "proxied": true,
+	}); err != nil {
+		t.Fatalf("保存 DDNS 配置失败: %v", err)
+	}
+
+	// 模拟重启：同一状态文件重新打开
+	st2, err := store.Open(statePath, secretPath, "")
+	if err != nil {
+		t.Fatalf("重启打开状态失败: %v", err)
+	}
+	got := st2.GetDDNS("inst-1")
+	if got == nil {
+		t.Fatal("重启后 DDNS 配置丢失")
+	}
+	if !got.Enabled || got.ZoneID != "zone-1" || got.ZoneName != "example.com" ||
+		got.Hostname != "node1" || got.TTL != 600 || !got.Proxied {
+		t.Errorf("重启后 DDNS 配置内容不完整: %+v", got)
+	}
+}
+
+// TestCFTokenMode 回归：仅用 scoped Token（邮箱留空）保存 Cloudflare 凭证必须被接受。
+// 之前前端强制邮箱必填，Token 用户根本存不进去；后端 handlePutCF 本就允许 Token 模式。
+func TestCFTokenMode(t *testing.T) {
+	h := newHarness(t)
+	h.login()
+
+	cfCfg := h.call("PUT", "/api/cf", map[string]any{
+		"email": "", "apiKey": "cfut_TOKEN_ONLY_1234",
+	})
+	if cfCfg["email"] != "" || cfCfg["configured"] != true || mapValueContains(cfCfg, "cfut_TOKEN_ONLY_1234") {
+		t.Errorf("Token 模式保存失败: %v", cfCfg)
+	}
+
+	// 只改邮箱、Key 留空 = 保留原值
+	cfCfg2 := h.call("PUT", "/api/cf", map[string]any{
+		"email": "me@example.com",
+	})
+	if cfCfg2["email"] != "me@example.com" || cfCfg2["configured"] != true {
+		t.Errorf("保留原 Key 保存失败: %v", cfCfg2)
+	}
+
+	// 邮箱与 Key 全空应被拒
+	if sc := h.doStatus("PUT", "/api/cf", map[string]any{"email": "", "apiKey": ""}); sc != 400 {
+		t.Errorf("邮箱与 Key 全空应返回 400，实际 %d", sc)
+	}
+}
+
+// TestDDNSMigratesFromV1 回归：Node 版 v1 状态文件的 DDNS 配置迁移到 Go 版不能丢。
+func TestDDNSMigratesFromV1(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "state.json")
+	secretPath := filepath.Join(dir, "state.key")
+
+	v1 := `{"version":1,"groups":[],"users":[],"keys":[],"cache":{},` +
+		`"options":null,"scripts":{},"passwords":{},"selfHeal":{},` +
+		`"ddns":{"inst-1":{"enabled":true,"zoneId":"zone-1","hostname":"node1","ttl":300}},` +
+		`"tg":null,"cf":null,"events":[]}`
+	if err := os.WriteFile(statePath, []byte(v1), 0o600); err != nil {
+		t.Fatalf("写入 v1 状态文件失败: %v", err)
+	}
+
+	st, err := store.Open(statePath, secretPath, "")
+	if err != nil {
+		t.Fatalf("迁移打开状态失败: %v", err)
+	}
+	got := st.GetDDNS("inst-1")
+	if got == nil {
+		t.Fatal("v1 迁移后 DDNS 配置丢失")
+	}
+	if !got.Enabled || got.ZoneID != "zone-1" || got.Hostname != "node1" {
+		t.Errorf("v1 迁移后 DDNS 配置内容不完整: %+v", got)
+	}
+}

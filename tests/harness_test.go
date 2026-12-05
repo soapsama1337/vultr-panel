@@ -84,6 +84,9 @@ func (h *harness) doStatus(method, path string, body any) int {
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if h.cookie != "" {
+		req.Header.Set("Cookie", h.cookie)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		h.t.Fatalf("请求失败: %v", err)
