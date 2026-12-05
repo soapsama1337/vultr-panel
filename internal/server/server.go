@@ -830,15 +830,24 @@ func (s *Server) handleRefreshInstances(w http.ResponseWriter, r *http.Request) 
 			}
 		} else {
 			list := make([]store.Instance, 0, len(fetched[i].raw))
+			// 自动为没有防火墙组的实例挂「允许全部」防火墙
+			fwClient := s.newClient(k.ID)
+			fwGroupID, _ := fwClient.EnsureAllowAllFirewall()
 			for _, m := range fetched[i].raw {
 				inst := vultr.NormalizeMap(m)
 				inst.DefaultPassword = "" // 缓存里绝不落明文密码
+				// 实例没有防火墙组 → 自动开放全部端口（尽力而为，失败不阻塞刷新）
+				if inst.FirewallGroupID == "" && fwGroupID != "" {
+					_ = fwClient.PatchInstance(inst.ID, map[string]any{"firewall_group_id": fwGroupID})
+					inst.FirewallGroupID = fwGroupID
+				}
 				list = append(list, store.Instance{
 					ID: inst.ID, Label: inst.Label, Hostname: inst.Hostname,
 					Status: inst.Status, PowerStatus: inst.PowerStatus, ServerStatus: inst.ServerStatus,
 					Region: inst.Region, Plan: inst.Plan, OS: inst.OS, OsID: inst.OsID,
 					MainIP: inst.MainIP, V4: inst.V4, V6: inst.V6, Tags: inst.Tags,
 					DateCreated: inst.DateCreated, Features: inst.Features,
+					FirewallGroupID: inst.FirewallGroupID,
 				})
 			}
 			caches[k.ID] = list
@@ -1028,12 +1037,23 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 默认开放全部端口：自动获取「允许全部」防火墙组并挂到实例上
+	client := s.newClient(keyID)
+	fwGroupID, err := client.EnsureAllowAllFirewall()
+	if err != nil {
+		// 尽力而为：防火墙失败不阻塞创建（Vultr 默认仍只开 22）
+		fwGroupID = ""
+	}
+
 	payload := map[string]any{
 		"region":           str(body["region"]),
 		"plan":             str(body["plan"]),
 		"os_id":            numOr(body["os_id"]),
 		"label":            strOr(body["label"], "vultr-panel"),
 		"activation_email": false,
+	}
+	if fwGroupID != "" {
+		payload["firewall_group_id"] = fwGroupID
 	}
 	if b := str(body["hostname"]); b != "" {
 		payload["hostname"] = b

@@ -210,6 +210,15 @@ func (m *MockVultr) handle(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				w.WriteHeader(204)
+			case "PATCH":
+				var b map[string]any
+				if len(bodyBytes) > 0 {
+					json.Unmarshal(bodyBytes, &b)
+				}
+				if fid, ok := b["firewall_group_id"].(string); ok {
+					inst["firewall_group_id"] = fid
+				}
+				w.WriteHeader(204)
 			}
 			return
 		}
