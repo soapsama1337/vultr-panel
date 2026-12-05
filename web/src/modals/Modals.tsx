@@ -104,8 +104,8 @@ function CreateInstanceModal() {
     setBusy(true)
     try {
       const d = await api<{ taskId: string }>('POST', '/api/instances/create', {
-        keyId, region, plan, os: Number(os), label: label.trim(), hostname: hostname.trim(),
-        userData: userData.trim() || undefined, password: customPw ? (password.trim() || undefined) : undefined, savescript, ipv6,
+        keyId, region, plan, os_id: Number(os), label: label.trim(), hostname: hostname.trim(),
+        user_data: userData.trim() || undefined, password: customPw ? (password.trim() || undefined) : undefined, saveScript: savescript, enable_ipv6: ipv6,
       })
       closeModal(); openModal('task', { taskId: d.taskId })
     } catch (e) { pushToast((e as Error).message, true) }
@@ -362,7 +362,7 @@ function AddKeyModal() {
   const [token, setToken] = useState('')
   const add = async () => {
     if (!label.trim() || !token.trim()) { pushToast('标签与 API Key 都必填', true); return }
-    try { await api('POST', '/api/account/tokens', { label: label.trim(), token: token.trim() }); pushToast('API Key 已添加'); closeModal(); loadAccounts() }
+    try { await api('POST', '/api/account/tokens', { label: label.trim(), apiKey: token.trim() }); pushToast('API Key 已添加'); closeModal(); loadAccounts() }
     catch (e) { pushToast((e as Error).message, true) }
   }
   return (
@@ -393,7 +393,7 @@ function CfModal() {
   }, [])
   const save = async () => {
     if (!email.trim() && !key.trim()) { pushToast('邮箱与 API Key 至少填一项（仅用 Token 时邮箱留空）', true); return }
-    try { await api('PUT', '/api/cf', { email: email.trim(), key: key.trim() }); pushToast('Cloudflare 凭证已保存'); closeModal(); loadSettings() }
+    try { await api('PUT', '/api/cf', { email: email.trim(), apiKey: key.trim() }); pushToast('Cloudflare 凭证已保存'); closeModal(); loadSettings() }
     catch (e) { pushToast((e as Error).message, true) }
   }
   return (
