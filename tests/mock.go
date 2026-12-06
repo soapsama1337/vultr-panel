@@ -187,6 +187,12 @@ func (m *MockVultr) handle(w http.ResponseWriter, r *http.Request) {
 			}
 			switch r.Method {
 			case "GET":
+				// FLAKY token：每个实例的首次 GET 返回 500，模拟瞬时 API 错误（限流/5xx）
+				if strings.Contains(token, "FLAKY") && m.getCount[id] == 0 {
+					m.getCount[id]++
+					writeJSON2(w, 500, map[string]string{"error": "transient"})
+					return
+				}
 				// 第一次 GET 仍 pending，第二次起转 active：模拟创建后的状态收敛
 				m.getCount[id]++
 				n := m.getCount[id]

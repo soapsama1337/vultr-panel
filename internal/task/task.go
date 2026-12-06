@@ -319,15 +319,19 @@ func (m *Manager) waitReady(module provider.Module, token, instanceID string, t 
 	// 自适应轮询 + 总时限 10 分钟：前 30 秒每 2 秒查一次（实例通常
 	// 60~90 秒就绪），之后逐步放宽到 15 秒。deadline 保证总时长不变。
 	deadline := time.Now().Add(pollMax * pollInterval)
+	var lastErr error
 	for i := 0; ; i++ {
 		inst, err := module.GetInstance(context.Background(), token, instanceID)
 		if err != nil {
-			return provider.Instance{}, err
-		}
-		m.step(t, "等待实例就绪", "running",
-			fmt.Sprintf("status=%s power=%s ip=%s", inst.Status, inst.PowerStatus, orDash(inst.MainIP)))
-		if inst.Running() {
-			return inst, nil
+			// 瞬时错误（限流/5xx）不致命：跳过本轮继续等，deadline 到了才认失败
+			lastErr = err
+		} else {
+			lastErr = nil
+			m.step(t, "等待实例就绪", "running",
+				fmt.Sprintf("status=%s power=%s ip=%s", inst.Status, inst.PowerStatus, orDash(inst.MainIP)))
+			if inst.Running() {
+				return inst, nil
+			}
 		}
 		interval := pollInterval
 		if i >= 15 { // 30 秒后
@@ -336,6 +340,9 @@ func (m *Manager) waitReady(module provider.Module, token, instanceID string, t 
 			interval = 5 * time.Second
 		}
 		if time.Now().Add(interval).After(deadline) {
+			if lastErr != nil {
+				return provider.Instance{}, lastErr
+			}
 			return provider.Instance{}, fmt.Errorf("等待实例就绪超时（10 分钟）")
 		}
 		time.Sleep(interval)
@@ -437,6 +444,14 @@ func (m *Manager) runRebuild(t *Task, oldID string, overrides map[string]any) {
 	m.migrateInstanceConfig(t, module, oldID, oldPw, script, res)
 	final, err := m.waitReady(module, token, res.Instance.ID, t)
 	if err != nil {
+		// 失败边缘最后确认：瞬时 API 错误/超时边缘，实例可能其实已就绪
+		if last, lerr := module.GetInstance(context.Background(), token, res.Instance.ID); lerr == nil && last.Running() {
+			res.Instance = last
+			m.finishRebuild(t, module, res)
+			return
+		}
+		// 确认失败：缓存同步真实状态（避免卡在创建响应的 pending），再标记任务失败
+		m.syncCacheAfterFail(t, module, token, res.Instance)
 		m.failWait(t, "rebuild", res.Instance, err)
 		return
 	}
@@ -480,6 +495,13 @@ func (m *Manager) runRecreate(t *Task, oldID string) {
 	m.migrateInstanceConfig(t, module, oldID, oldPw, script, res)
 	final, err := m.waitReady(module, token, res.Instance.ID, t)
 	if err != nil {
+		// 失败边缘最后确认：瞬时 API 错误/超时边缘，实例可能其实已就绪
+		if last, lerr := module.GetInstance(context.Background(), token, res.Instance.ID); lerr == nil && last.Running() {
+			res.Instance = last
+			m.finishRebuild(t, module, res)
+			return
+		}
+		m.syncCacheAfterFail(t, module, token, res.Instance)
 		m.failWait(t, "recreate", res.Instance, err)
 		return
 	}
@@ -534,6 +556,15 @@ func (m *Manager) finishRebuild(t *Task, module provider.Module, res provider.Cr
 		d.SyncDDNS(module.ID(), res.Instance.ID)
 	}
 	t.setFinal("done", "", res.Instance.ID, res.Instance.MainIP, convert.SSHCommand(res.Instance, d.SSHPort))
+}
+
+// syncCacheAfterFail 重建等待失败后，把缓存同步为实例真实状态（拉得到就拉，
+// 拉不到保持现状），避免缓存一直停在创建响应的 pending 上。
+func (m *Manager) syncCacheAfterFail(t *Task, module provider.Module, token string, inst provider.Instance) {
+	if last, err := module.GetInstance(context.Background(), token, inst.ID); err == nil {
+		inst = last
+	}
+	m.upsertCache(t.KeyID, module.ID(), inst)
 }
 
 // failWait 处理「实例已创建、配置已迁移，但等待就绪失败」：任务标记失败，
