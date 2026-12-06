@@ -67,9 +67,14 @@ func ProbeHttp(rawURL string, timeout time.Duration) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	// 最小 header 集合（实测）：检测接口只放行
+	// Origin=https://www.idcoffer.com 且 Accept-Language 含 zh-CN 的请求，
+	// Accept / Referer 均可省略；缺任一关键 header 返回 403。
 	req.Header.Set("Origin", "https://www.idcoffer.com")
-	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,zh-TW;q=0.8,zh-HK;q=0.7,en-US;q=0.6,en;q=0.5")
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36")
+	req.Header.Set("Accept-Language", "zh-CN")
+	// Go 默认的 User-Agent（Go-http-client/1.1）会被接口的 EdgeOne WAF 拦截
+	// （HTTP 567），置空即不发送 UA（实测可用）。
+	req.Header["User-Agent"] = []string{""}
 
 	resp, err := probeSharedClient.Do(req)
 	if err != nil {
