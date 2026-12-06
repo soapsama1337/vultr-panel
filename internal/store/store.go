@@ -570,11 +570,17 @@ func migrateV1(raw []byte) (*State, error) {
 	if s.SelfHeal == nil {
 		s.SelfHeal = map[string]*SelfHealConfig{}
 	}
-	// DDNS 必须迁移：Open 对所有状态文件（含 v2）都走 migrateV1，
-	// 漏拷这个字段会导致每次重启面板 DDNS 配置全部丢失。
+	// DDNS/CF/TG 必须迁移：Open 对所有状态文件（含 v2）都走 migrateV1，
+	// 漏拷这些字段会导致每次重启面板对应配置全部丢失。
 	s.DDNS = old.DDNS
 	if s.DDNS == nil {
 		s.DDNS = map[string]*DDNSConfig{}
+	}
+	if old.CF != nil {
+		s.CF = old.CF
+	}
+	if old.TG != nil {
+		s.TG = old.TG
 	}
 	s.Events = old.Events
 	if s.Events == nil {

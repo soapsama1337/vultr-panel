@@ -85,6 +85,48 @@ func TestDDNSPersistsAcrossRestart(t *testing.T) {
 	}
 }
 
+// TestCFAndTGPersistAcrossRestart 回归：Cloudflare 凭证与 Telegram 通知配置必须跨重启保留。
+// Open 对所有状态文件（含 v2）都走 migrateV1，曾漏拷 CF/TG 字段，
+// 导致每次重启面板 Cloudflare 配置（含加密的 API Key）和 Telegram 配置全部丢失。
+func TestCFAndTGPersistAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "state.json")
+	secretPath := filepath.Join(dir, "state.key")
+
+	st, err := store.Open(statePath, secretPath, "")
+	if err != nil {
+		t.Fatalf("首次打开状态失败: %v", err)
+	}
+	if _, err := st.SetCF(map[string]any{
+		"email": "me@example.com", "apiKey": "cf-secret-key",
+		"zoneId": "zone-1", "zoneName": "example.com",
+	}); err != nil {
+		t.Fatalf("保存 Cloudflare 配置失败: %v", err)
+	}
+	if _, err := st.SetTG(map[string]any{
+		"chatId": "12345", "botToken": "bot-secret", "enabled": true,
+	}); err != nil {
+		t.Fatalf("保存 Telegram 配置失败: %v", err)
+	}
+
+	// 模拟重启：同一状态文件重新打开
+	st2, err := store.Open(statePath, secretPath, "")
+	if err != nil {
+		t.Fatalf("重启打开状态失败: %v", err)
+	}
+	cfCfg := st2.PublicCF()
+	if !cfCfg.Configured || cfCfg.Email != "me@example.com" || cfCfg.ZoneID != "zone-1" || cfCfg.ZoneName != "example.com" {
+		t.Errorf("重启后 Cloudflare 配置丢失: %+v", cfCfg)
+	}
+	if key, err := st2.CFKey(); err != nil || key != "cf-secret-key" {
+		t.Errorf("重启后 Cloudflare Key 无法解密: key=%q err=%v", key, err)
+	}
+	tgCfg := st2.PublicTG()
+	if !tgCfg.Configured || tgCfg.ChatID != "12345" || !tgCfg.Enabled {
+		t.Errorf("重启后 Telegram 配置丢失: %+v", tgCfg)
+	}
+}
+
 // TestCFTokenMode 回归：仅用 scoped Token（邮箱留空）保存 Cloudflare 凭证必须被接受。
 // 之前前端强制邮箱必填，Token 用户根本存不进去；后端 handlePutCF 本就允许 Token 模式。
 func TestCFTokenMode(t *testing.T) {
