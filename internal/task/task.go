@@ -416,6 +416,13 @@ func (m *Manager) runRebuild(t *Task, oldID string, overrides map[string]any) {
 	}
 	ik := instanceKey(module.ID(), oldID)
 	script := d.Store.GetScript(ik)
+	if script == "" {
+		// 本地没存脚本（创建时未勾选「保存开机脚本」）：删机前从云端读回
+		// 已部署的 user_data，否则旧实例一删，脚本就永久丢失。
+		if ud, uerr := module.GetUserData(context.Background(), token, oldID); uerr == nil {
+			script = ud
+		}
+	}
 	oldPw := d.Store.GetPassword(ik)
 
 	res, err := module.Rebuild(context.Background(), token, old, script, oldPw, overrides, func(label, status, detail string) {
@@ -425,13 +432,16 @@ func (m *Manager) runRebuild(t *Task, oldID string, overrides map[string]any) {
 		m.failRebuild(t, err)
 		return
 	}
+	// 新实例已创建：立即迁移本地配置（密码/脚本/自愈/DDNS）与缓存，再等就绪。
+	// 等待失败也不能把配置留在已删除的旧实例 ID 上。
+	m.migrateInstanceConfig(t, module, oldID, oldPw, script, res)
 	final, err := m.waitReady(module, token, res.Instance.ID, t)
 	if err != nil {
-		m.failRebuild(t, err)
+		m.failWait(t, "rebuild", res.Instance, err)
 		return
 	}
 	res.Instance = final
-	m.afterRecreate(t, module, oldID, oldPw, script, res)
+	m.finishRebuild(t, module, res)
 }
 
 // RunRecreate 外部删除后自动重建：旧实例已不存在，用本地保存的配置原样重建，
@@ -467,13 +477,14 @@ func (m *Manager) runRecreate(t *Task, oldID string) {
 		m.failRecreate(t, err)
 		return
 	}
+	m.migrateInstanceConfig(t, module, oldID, oldPw, script, res)
 	final, err := m.waitReady(module, token, res.Instance.ID, t)
 	if err != nil {
-		m.failRecreate(t, err)
+		m.failWait(t, "recreate", res.Instance, err)
 		return
 	}
 	res.Instance = final
-	m.afterRecreate(t, module, oldID, oldPw, script, res)
+	m.finishRebuild(t, module, res)
 }
 
 // resolveOld 优先用缓存里的实例配置；缓存没有时实时拉取。
@@ -488,8 +499,9 @@ func (m *Manager) resolveOld(module provider.Module, token, keyID, oldID string)
 	return module.GetInstance(context.Background(), token, oldID)
 }
 
-// afterRecreate 处理重建后的收尾：密码/脚本/自愈/DDNS 迁移、缓存更新、DDNS 同步。
-func (m *Manager) afterRecreate(t *Task, module provider.Module, oldID, oldPw, script string, res provider.CreateResult) {
+// migrateInstanceConfig 把旧实例的本地配置迁移到新实例（密码/脚本/自愈/DDNS）并更新缓存。
+// 新实例创建成功后必须立即调用：旧实例此时已销毁，配置再留在旧 ID 上就等于丢失。
+func (m *Manager) migrateInstanceConfig(t *Task, module provider.Module, oldID, oldPw, script string, res provider.CreateResult) {
 	d := m.deps
 	newID := res.Instance.ID
 	oldIK := instanceKey(module.ID(), oldID)
@@ -511,11 +523,24 @@ func (m *Manager) afterRecreate(t *Task, module provider.Module, oldID, oldPw, s
 	d.Store.MoveDDNS(oldIK, newIK)
 	m.removeFromCache(t.KeyID, oldID)
 	m.upsertCache(t.KeyID, module.ID(), res.Instance)
+}
+
+// finishRebuild 在实例就绪后收尾：刷新缓存、立即同步 DDNS、标记任务完成。
+func (m *Manager) finishRebuild(t *Task, module provider.Module, res provider.CreateResult) {
+	d := m.deps
+	m.upsertCache(t.KeyID, module.ID(), res.Instance)
 	// 重建换 IP：DDNS 记录立即同步（不等监测周期）
 	if d.SyncDDNS != nil {
-		d.SyncDDNS(module.ID(), newID)
+		d.SyncDDNS(module.ID(), res.Instance.ID)
 	}
-	t.setFinal("done", "", newID, res.Instance.MainIP, convert.SSHCommand(res.Instance, d.SSHPort))
+	t.setFinal("done", "", res.Instance.ID, res.Instance.MainIP, convert.SSHCommand(res.Instance, d.SSHPort))
+}
+
+// failWait 处理「实例已创建、配置已迁移，但等待就绪失败」：任务标记失败，
+// 但仍回填新实例 ID，避免用户误以为实例没建出来而重复创建。
+func (m *Manager) failWait(t *Task, kind string, inst provider.Instance, err error) {
+	t.setFinal("failed", err.Error(), inst.ID, inst.MainIP, convert.SSHCommand(inst, m.deps.SSHPort))
+	m.deps.Store.AddEvent(kind, "error", fmt.Sprintf("%s 已创建但等待就绪失败：%s", t.Label, err.Error()))
 }
 
 func (m *Manager) failRebuild(t *Task, err error) {

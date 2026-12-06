@@ -289,14 +289,58 @@ func (m *Module) rebuildPayload(old provider.Instance, script, password string, 
 	if contains(old.Features, "ipv6") {
 		payload["enable_ipv6"] = true
 	}
+	if old.FirewallGroupID != "" {
+		// 继承旧实例的防火墙组（Vultr 防火墙组是账户级的，删实例不会删组）
+		payload["firewall_group_id"] = old.FirewallGroupID
+	}
 	for k, v := range overrides {
 		payload[k] = v
 	}
 	return payload
 }
 
-func (m *Module) Rebuild(_ context.Context, token string, old provider.Instance, script, password string, overrides map[string]any, progress provider.Progress) (provider.CreateResult, error) {
+// fillMissingFromLive 用云端实时数据补齐缓存缺失的重建参数。
+// 缓存可能来自旧版本（缺 os_id / 防火墙组），直接拿去重建会「删了旧机却建不出新机」。
+func (m *Module) fillMissingFromLive(ctx context.Context, token string, old *provider.Instance) {
+	if osIDInt(old.OSID) != 0 && old.FirewallGroupID != "" {
+		return
+	}
+	live, err := m.GetInstance(ctx, token, old.ID)
+	if err != nil {
+		return
+	}
+	if osIDInt(old.OSID) == 0 {
+		old.OSID = live.OSID
+		if old.OS == "" {
+			old.OS = live.OS
+		}
+	}
+	if old.FirewallGroupID == "" {
+		old.FirewallGroupID = live.FirewallGroupID
+	}
+	if len(old.Features) == 0 {
+		old.Features = live.Features
+	}
+}
+
+// ensureFirewall 给重建请求补上防火墙组：优先继承旧实例的，否则沿用创建时的
+// 「允许全部」默认策略（尽力而为，失败不阻塞重建）。
+func (m *Module) ensureFirewall(c *Client, payload map[string]any) {
+	if _, ok := payload["firewall_group_id"]; ok {
+		return
+	}
+	if gid, err := c.EnsureAllowAllFirewall(); err == nil {
+		payload["firewall_group_id"] = gid
+	}
+}
+
+func (m *Module) Rebuild(ctx context.Context, token string, old provider.Instance, script, password string, overrides map[string]any, progress provider.Progress) (provider.CreateResult, error) {
 	c := m.client(token)
+	m.fillMissingFromLive(ctx, token, &old)
+	if osIDInt(old.OSID) == 0 {
+		// 没有系统镜像 ID 时创建必然失败：宁可重建失败，也不能先删掉旧实例
+		return provider.CreateResult{}, fmt.Errorf("缺少系统镜像 ID（os_id），已取消重建以保护旧实例")
+	}
 	if progress != nil {
 		progress("删除旧实例", "running", "")
 	}
@@ -307,6 +351,7 @@ func (m *Module) Rebuild(_ context.Context, token string, old provider.Instance,
 		progress("删除旧实例", "ok", "旧实例磁盘数据已销毁")
 	}
 	payload := m.rebuildPayload(old, script, password, overrides)
+	m.ensureFirewall(c, payload)
 	if progress != nil {
 		progress("以相同配置创建新实例", "running", "")
 	}
@@ -328,6 +373,7 @@ func (m *Module) Rebuild(_ context.Context, token string, old provider.Instance,
 func (m *Module) Recreate(_ context.Context, token string, old provider.Instance, script, password string, progress provider.Progress) (provider.CreateResult, error) {
 	c := m.client(token)
 	payload := m.rebuildPayload(old, script, password, nil)
+	m.ensureFirewall(c, payload)
 	if progress != nil {
 		progress("以保存配置重建实例", "running", "")
 	}

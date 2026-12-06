@@ -2,6 +2,8 @@ package tests
 
 import (
 	"testing"
+
+	"vultr-panel/internal/store"
 )
 
 // 端到端自测（移植自 e2e.js，19 项）：登录、Key 加密与脱敏、动态选项、
@@ -122,10 +124,12 @@ func TestE2E(t *testing.T) {
 		// saveScript 不设 → 本地 store 不存脚本
 	})
 	h.waitTask(cr2["taskId"].(string), "无保存脚本实例")
+	noSaveID := ""
 	listS := h.call("GET", "/api/instances", nil)
 	for _, item := range asArray(listS["instances"]) {
 		m, _ := item.(map[string]any)
 		if id, _ := m["id"].(string); id != id1 {
+			noSaveID = id
 			sc2 := h.call("GET", "/api/instances/"+id+"/script", nil)
 			if script, _ := sc2["script"].(string); !containsStr(script, "from-api") {
 				t.Errorf("回退 API 读取 user_data 失败: %v", sc2)
@@ -133,6 +137,28 @@ func TestE2E(t *testing.T) {
 			break
 		}
 	}
+
+	// 11.6 未保存到本地的脚本在重建时从云端读回并继承（否则删机后脚本永久丢失）
+	if noSaveID == "" {
+		t.Fatal("未找到无保存脚本的测试实例")
+	}
+	rbNS := h.call("POST", "/api/instances/"+noSaveID+"/rebuild", nil)
+	tNS := h.waitTask(rbNS["taskId"].(string), "未保存脚本重建")
+	if tNS["state"] != "done" {
+		t.Fatalf("未保存脚本重建失败: %v", tNS)
+	}
+	newNSID, _ := tNS["instanceId"].(string)
+	if newNSID == "" || newNSID == noSaveID {
+		t.Fatalf("未保存脚本重建未产生新实例: %v", tNS)
+	}
+	// 必须是本地已保存（而不是又走了 API 回退）：重建后旧实例已销毁，API 回退读不到了
+	if script := h.store.GetScript(store.InstanceKey("vultr", newNSID)); !containsStr(script, "from-api") {
+		t.Errorf("重建未从云端读回并保存脚本: %q", script)
+	}
+	if scNS := h.call("GET", "/api/instances/"+newNSID+"/script", nil); !containsStr(str(scNS["script"]), "from-api") {
+		t.Errorf("重建后脚本未继承: %v", scNS)
+	}
+	h.call("DELETE", "/api/instances/"+newNSID, nil)
 
 	// 12. 关机操作生效
 	h.call("POST", "/api/instances/"+id1+"/halt", nil)
@@ -188,6 +214,11 @@ func TestE2E(t *testing.T) {
 	// 16.5 重建保留 IPv6：新实例仍应有 IPv6 地址
 	if v6, _ := items2[0].(map[string]any)["v6"].(string); v6 == "" {
 		t.Errorf("重建保留 IPv6 失败: %v", items2[0])
+	}
+
+	// 16.6 重建继承防火墙组（Vultr 防火墙组是账户级的，删实例不会删组）
+	if fw, _ := items2[0].(map[string]any)["firewallGroupId"].(string); fw != "fw-1" {
+		t.Errorf("重建未继承防火墙组: %v", items2[0])
 	}
 
 	// 17. 开机脚本随重建继承

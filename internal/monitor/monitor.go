@@ -538,7 +538,7 @@ func (m *Monitor) replaceAccountFromKey(keyID, reason string) {
 		ik := store.InstanceKey(module.ID(), inst.ID)
 		req := provider.CreateRequest{
 			Region: inst.Region, Plan: inst.Plan, OS: inst.OS,
-			Label: inst.Label, Hostname: inst.Hostname,
+			Label: inst.Label, Hostname: inst.Hostname, Tags: inst.Tags,
 		}
 		if script := m.deps.Store.GetScript(ik); script != "" {
 			req.Script = script

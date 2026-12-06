@@ -413,8 +413,17 @@ func NormalizeInstance(d map[string]any) Instance {
 		Disk:        num(d["disk"]),
 		Tags:        strSlice(d["tags"]),
 		DateCreated: str(d["created_at"]),
-		Features:    []string{"ipv6"},
+		Features:    featuresOf(d),
 	}
+}
+
+// featuresOf 读取 Droplet 的 features（ipv6、backups 等）；旧响应没有该字段时
+// 退回 ipv6，保持与面板默认行为一致。
+func featuresOf(d map[string]any) []string {
+	if f := strSlice(d["features"]); len(f) > 0 {
+		return f
+	}
+	return []string{"ipv6"}
 }
 
 // NormalizeMap 是 NormalizeInstance 的 map 入参版本。

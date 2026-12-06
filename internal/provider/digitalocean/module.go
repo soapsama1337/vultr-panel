@@ -238,6 +238,13 @@ func rebuildRequest(old provider.Instance, script string, overrides map[string]a
 		Label: old.Label, Hostname: old.Hostname, Tags: old.Tags,
 		Script: script,
 	}
+	// 旧 Droplet 开了备份就继续开（备份是付费项，重建时静默关掉等于改配置）
+	for _, f := range old.Features {
+		if f == "backups" {
+			req.Backups = "enabled"
+			break
+		}
+	}
 	for k, v := range overrides {
 		switch k {
 		case "region":
