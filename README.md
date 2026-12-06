@@ -1,9 +1,11 @@
-# Vultr 开机面板
+# 多云开机面板（Vultr / Linode / DigitalOcean）
 
 [![GitHub release](https://img.shields.io/github/v/release/soapsama1337/vultr-panel?logo=github)](https://github.com/soapsama1337/vultr-panel/releases)
 [![Stars](https://img.shields.io/github/stars/soapsama1337/vultr-panel?style=social)](https://github.com/soapsama1337/vultr-panel/stargazers)
 
-Vultr 多账号实例管理面板，单进程 Web 服务，编译为单静态二进制（唯一构建期依赖 golang.org/x/crypto/scrypt）。支持开机、删机重建、被墙自动换 IP、账号异常自动替换。
+多厂商云实例管理面板：同一个面板里管理 Vultr、Linode、DigitalOcean 账号，单进程 Web 服务，编译为单静态二进制。支持开机、删机重建、被墙自动换 IP、账号异常自动替换、DDNS、Telegram 告警。
+
+云厂商是**可插拔模块**：`internal/provider/` 下每个厂商一个包，实现统一的 `provider.Module` 契约；新增厂商只需加一个模块并在注册表登记，后端业务与前端页面自动适配。
 
 项目地址：[https://github.com/soapsama1337/vultr-panel](https://github.com/soapsama1337/vultr-panel)
 
@@ -22,7 +24,10 @@ Vultr 多账号实例管理面板，单进程 Web 服务，编译为单静态二
 ## 功能
 
 - [x] 多用户、权限组（view / power / create / script / admin）
-- [x] 多 Vultr API Key 聚合，按账号分组展示实例
+- [x] 多厂商模块化：Vultr、Linode、DigitalOcean 已接入，同一面板聚合多账号实例（按厂商 + 账号分组）
+- [x] 每个厂商独立的下拉选项缓存、实例配置命名空间（`provider:instanceId`），互不串数据
+- [x] Linode：创建 / 开机 / 关机 / 重启 / 删除 / 删机重建、Cloud Firewall 自动放行全部端口
+- [x] DigitalOcean：Droplet 创建 / 电源 action / 删除 / 删机重建、SSH Key、user_data
 - [x] 开机 / 关机 / 重启 / 删除 / 删机重建
 - [x] 创建实例，异步任务轮询到就绪
 - [x] 地区、套餐、系统镜像从官方 API 动态拉取，中文地区按大洲分组
@@ -33,15 +38,15 @@ Vultr 多账号实例管理面板，单进程 Web 服务，编译为单静态二
 - [x] 实例守护：每分钟实时拉取实例列表，实例被外部删除时自动用保存配置重建一模一样的新实例（只有面板删除才真正删除）
 - [x] DDNS：实例 IP 变化（重建 / 账号替换）后自动同步 Cloudflare DNS A 记录，监测循环周期兜底
 - [x] Telegram 通知：可用额度低于阈值、赠金到期前 N 天（或已过期）、赠金剩余 ≤10% 或还能撑 ≤5 天推送告警，每类每天最多一次
-- [x] 开机脚本：创建时注入 cloud-init，重建自动继承
+- [x] 开机脚本：创建时注入 cloud-init `user_data`，重建自动继承
 - [x] 初始 root 密码加密保存，按需解密查看；创建时可自定义 SSH 密码（开关控制，不勾选则 Vultr 自动生成）；重建 / 外部删除重建 / 账号迁移均沿用旧密码，SSH 凭证不变
 - [x] 事件日志，双主题（深色 / 白天）
 - [ ] 双机轮换、远程 Agent
 
 ## 运行要求
 
-- Go 1.26 或更高版本（go.mod 要求；唯一外部依赖 golang.org/x/crypto/scrypt）
-- 一个 Vultr API Key
+- Go 1.26 或更高版本（go.mod 要求；依赖 `golang.org/x/crypto` 与 `github.com/gorilla/websocket`）
+- 至少一个云厂商 API Key（Vultr API Key 或 Linode PAT）
 - 编译产物为单静态二进制（CGO 禁用），部署不需要任何运行时依赖
 
 ## 快速启动
@@ -185,8 +190,10 @@ Vultr 后台 **Account → API → Access Control** 要把面板服务器的出�
 | `PANEL_PORT` | `8787` | 端口 |
 | `PANEL_STATE` | `./data/state.json` | 状态文件（0600） |
 | `PANEL_SSH_PORT` | `22` | 生成 SSH 命令的端口 |
-| `VULTR_PANEL_SECRET_KEY` | 自动生成 `<state>.key` | 加密主密钥，生产环境建议放到数据目录之外 |
-| `VULTR_API_BASE` | `https://api.vultr.com/v2` | API 地址（可用于代理或测试） |
+| `PANEL_SECRET_KEY` | 自动生成 `<state>.key` | 加密主密钥（兼容旧名 `VULTR_PANEL_SECRET_KEY`），生产环境建议放到数据目录之外 |
+| `VULTR_API_BASE` | `https://api.vultr.com/v2` | Vultr API 地址（可用于代理或测试） |
+| `LINODE_API_BASE` | `https://api.linode.com/v4` | Linode API 地址（可用于代理或测试） |
+| `DIGITALOCEAN_API_BASE` | `https://api.digitalocean.com/v2` | DigitalOcean API 地址（可用于代理或测试） |
 | `PANEL_MONITOR` | 开启 | 设为 `0` 关闭后台监测 |
 | `PANEL_MONITOR_TICK` | `60000` | 后台扫描周期（毫秒） |
 | `PANEL_INSTANCE_TICK` | `60000` | 实例守护周期（毫秒）：每分钟实时拉取实例列表，外部删除自动重建 |
@@ -325,16 +332,17 @@ API 拉取失败的那一轮不动手（绝不基于陈旧数据误重建）。�
 5. **API Key 是全账户权限**，只能加密存本机，前端只看到尾 4 位。
 6. **实例 ID 是 UUID 字符串**，不是整数。
 7. **初始 root 密码只在创建响应里返回一次**，面板加密存库，建议改用 SSH 公钥注入。
-8. **Vultr 没有串口控制台**。Linode 有 Lish/Weblish 能在开机后以 root 执行脚本，Vultr 没有等价接口，脚本只能在创建时通过 `user_data` 注入，重建时自动带上。机器开起来后再补跑脚本做不到。
+8. **开机脚本统一走 `user_data`**。三家厂商都在创建时注入 cloud-init，重建时自动带上；不要假设有串口控制台可以在开机后补跑脚本。
 
 ## API 端点
 
 ```
 POST   /api/auth/login|logout        GET /api/auth/me       PUT /api/auth/password
-GET    /api/account/tokens           POST/DELETE /api/account/tokens
+GET    /api/providers                已注册的云厂商模块与能力位
+GET    /api/account/tokens           POST/DELETE /api/account/tokens（POST 带 provider 字段）
 GET    /api/account/health           各 Key 余额 / 可用额度 / 开机权限 / 可用性结论
 POST   /api/account/tokens/:id/check 单账号可用性检测
-GET    /api/account/options          地区/套餐/镜像/SSH Key/启动脚本
+GET    /api/account/options?provider= 地区/套餐/镜像/SSH Key/启动脚本（按厂商缓存）
 POST   /api/account/options/refresh
 GET/PUT /api/account/tokens/:id       PATCH 更新名称/赠金到期时间
 GET    /api/cf                        Cloudflare 凭证（邮箱可见，Key 不回显）
@@ -348,7 +356,8 @@ GET    /api/instances/:id/status    实时状态
 POST   /api/instances/:id/start|halt|reboot
 DELETE /api/instances/:id           删除（停止计费）
 POST   /api/instances/:id/rebuild   删机重建
-GET/PUT /api/instances/:id/script    GET 本地无记录时回退 Vultr API 读取已部署 user_data    GET /api/instances/:id/password
+GET/PUT /api/instances/:id/script    GET 本地无记录时回退云端读取已部署 user_data
+GET    /api/instances/:id/password   初始 root 密码（加密保存）
 POST   /api/account/instances       创建（返回 taskId；IPv6 默认启用，传 enable_ipv6=false 关闭；可选 promoExpireAt 登记赠金到期）
 GET    /api/tasks  /api/tasks/:id   异步任务
 GET    /api/self-heal               所有自愈配置与状态
@@ -367,14 +376,18 @@ GET    /api/users  /api/groups      POST/PATCH/DELETE /api/users  (admin)
 
 ```
 cmd/panel/         Go 入口：环境变量解析、启动 HTTP 服务与后台监测
+internal/provider/ 云厂商模块契约（Module / Registry / 统一实例与账户类型）
+  vultr/            Vultr 模块：API v2 客户端 + Module 适配
+  linode/           Linode 模块：API v4 客户端 + Module 适配
+  digitalocean/     DigitalOcean 模块：API v2 客户端 + Module 适配
+internal/convert/  统一实例 ↔ 持久化缓存实例的转换
 internal/store/    状态、AES-256-GCM 加密、scrypt、权限、缓存、自愈/DDNS/Cloudflare/TG通知/账号替换/事件
-internal/vultr/    Vultr API v2 客户端（分页 / 错误 / 归一化）
 internal/task/    异步任务（创建轮询、删机重建、requestId 幂等去重）
 internal/monitor/  后台监测：被墙自愈、DDNS 同步、额度/赠金告警、账号替换（替代 Token）
 internal/probe/   TCP 直连 + HTTP 探测（被墙自愈用）
 internal/cf/      Cloudflare DNS API 客户端（DDNS 同步用）
 internal/server/  HTTP 路由、鉴权中间件、各业务 handler、静态资源
-web/              前端（index.html / app.js / style.css，编译进二进制）
+web/              前端（React + Vite，providers/ 是厂商 UI 注册表，编译进二进制）
 tests/            Go 端到端测试（自带 mock 模拟器，-race 可跑）
 data/             state.json + state.key（0600，已 gitignore）
 ```
@@ -384,7 +397,7 @@ data/             state.json + state.key（0600，已 gitignore）
 不想用真实 API Key 验证逻辑时，用自带的本地 Vultr API 模拟器跑全流程，不开真机、不产生费用（模拟器内嵌在测试里，无需单独启动）：
 
 ```bash
-go test ./tests/ -v            # 全部 34 项
+go test ./tests/ -v            # 全部端到端用例
 go test ./tests/ -run TestE2E -v
 go test -race ./tests/         # 带竞态检测
 ```
@@ -393,7 +406,19 @@ go test -race ./tests/         # 带竞态检测
 - `TestE2EMonitor`（14 项）：可用额度计算、欠费判定、探测失败触发自愈、自愈配置迁移、每日重建计数、替代 Token 配置、赠金过期自动触发迁移、赠金有效账号不误迁移、原 Token 作废、迁移后实例清空、作废后不重复迁移、事件日志。
 - `TestE2EInstanceGuard`：面板创建实例 → 模拟外部删除（直接打 mock DELETE）→ 守护检测 → 自动重建、脚本/DDNS 配置迁移、新实例出现。
 
-模拟器约定：token 含 `POOR` = 额度不足账号、含 `BAD` = 凭证失效；`/v2/probe` 是可控探测端点，`203.0.113.x` 一律判定被墙。
+- `TestLinode*`：Linode 模块端到端（注册厂商、添加账号、拉选项、刷新、创建、密码、电源、脚本、删机重建、删除清理、401 归一化）。
+- `TestDigitalOcean*`：DigitalOcean 模块端到端（注册厂商、添加账号、拉选项、刷新、创建、电源 action、删机重建、删除）。
+
+模拟器约定：token 含 `POOR` = 额度不足账号、含 `BAD` = 凭证失效；Vultr mock 的 `/v2/probe` 是可控探测端点，`203.0.113.x` 一律判定被墙。
+
+## 新增一个云厂商面板
+
+1. 在 `internal/provider/<name>/` 实现 `provider.Module`（参考 `vultr/module.go`、`linode/module.go`）；
+2. 在 `internal/server/server.go` 的 `New()` 里注册模块；
+3. 在 `web/src/providers/index.tsx` 加一份 UI 描述（徽标、表单文案）；
+4. 在 `tests/` 加该厂商的 mock 与端到端用例。
+
+面板核心（server / task / monitor / store）不需要改：实例配置按 `provider:instanceId` 命名空间隔离，任务与监测全部通过 `provider.Module` 执行。
 
 ## 反馈问题
 

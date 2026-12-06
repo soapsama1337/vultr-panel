@@ -2,20 +2,21 @@
 //   - 内存态任务表（最多留 100 个），前端轮询 GET /api/tasks/:id
 //   - 创建按 requestId 幂等去重：同一 requestId 只建一次任务，
 //     防止连点重复开真机烧钱
-//   - 重建 = DELETE 旧实例 + 以相同配置创建新实例（Vultr 只有 DELETE 停计费）
+//   - 任务执行委托给云厂商模块（provider.Module）：
+//     面板核心不出现任何厂商专有 API 细节
 package task
 
 import (
+	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"fmt"
-	"slices"
 	"sync"
 	"time"
 
+	"vultr-panel/internal/convert"
+	"vultr-panel/internal/provider"
 	"vultr-panel/internal/store"
-	"vultr-panel/internal/vultr"
 )
 
 const (
@@ -35,6 +36,7 @@ type Step struct {
 type Task struct {
 	ID         string `json:"id"`
 	KeyID      string `json:"keyId"`
+	Provider   string `json:"provider"`
 	Label      string `json:"label"`
 	State      string `json:"state"` // running / done / failed
 	Steps      []Step `json:"steps"`
@@ -65,7 +67,7 @@ func (t *Task) snapshot() *Task {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	cp := &Task{
-		ID: t.ID, KeyID: t.KeyID, Label: t.Label, State: t.State,
+		ID: t.ID, KeyID: t.KeyID, Provider: t.Provider, Label: t.Label, State: t.State,
 		Steps:      append([]Step(nil), t.Steps...),
 		InstanceID: t.InstanceID, IP: t.IP, SSHCommand: t.SSHCommand,
 		Error: t.Error, CreatedAt: t.CreatedAt, FinishedAt: t.FinishedAt,
@@ -75,11 +77,12 @@ func (t *Task) snapshot() *Task {
 
 // Deps 是任务执行所需的依赖。
 type Deps struct {
-	Store     *store.Store
-	NewClient func(keyID string) *vultr.Client
-	SSHPort   int
+	Store *store.Store
+	// Module 返回账号对应的厂商模块与明文 token。
+	Module  func(keyID string) (provider.Module, string, error)
+	SSHPort int
 	// SyncDDNS 在实例（含重建）就绪后同步 DDNS；nil = 未启用。
-	SyncDDNS func(instanceID string)
+	SyncDDNS func(providerID, instanceID string)
 }
 
 // Manager 管理任务表与创建幂等去重。
@@ -87,11 +90,42 @@ type Manager struct {
 	mu     sync.Mutex
 	tasks  map[string]*Task
 	dedupe map[string]string // requestId -> taskID
-	deps   Deps
+	// busy 记录正在重建/恢复的旧实例 ID（value = 开始时间），
+	// 让实例守护知道「这个实例消失是面板自己干的」，不要触发外部删除自动重建。
+	busy map[string]int64
+	deps Deps
 }
 
 func NewManager(d Deps) *Manager {
-	return &Manager{tasks: map[string]*Task{}, dedupe: map[string]string{}, deps: d}
+	return &Manager{tasks: map[string]*Task{}, dedupe: map[string]string{}, busy: map[string]int64{}, deps: d}
+}
+
+// IsBusy 报告实例是否正被重建/恢复任务处理（供实例守护跳过）。
+func (m *Manager) IsBusy(instanceID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.busy[instanceID]
+	return ok
+}
+
+func (m *Manager) markBusy(instanceID string) {
+	m.mu.Lock()
+	m.busy[instanceID] = time.Now().UnixMilli()
+	m.mu.Unlock()
+}
+
+func (m *Manager) clearBusy(instanceID string) {
+	m.mu.Lock()
+	delete(m.busy, instanceID)
+	m.mu.Unlock()
+}
+
+// RunBusy 在实例上执行一个会短暂让它从云端消失的操作（如手动删除），
+// 期间实例守护跳过该实例，避免把面板自己的操作当成外部删除去重建。
+func (m *Manager) RunBusy(instanceID string, fn func() error) error {
+	m.markBusy(instanceID)
+	defer m.clearBusy(instanceID)
+	return fn()
 }
 
 func randomTaskID() string {
@@ -102,15 +136,15 @@ func randomTaskID() string {
 	return hex.EncodeToString(b)
 }
 
-func (m *Manager) newTask(keyID, label string) *Task {
+func (m *Manager) newTask(keyID, providerID, label string) *Task {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.newTaskLocked(keyID, label)
+	return m.newTaskLocked(keyID, providerID, label)
 }
 
-func (m *Manager) newTaskLocked(keyID, label string) *Task {
+func (m *Manager) newTaskLocked(keyID, providerID, label string) *Task {
 	t := &Task{
-		ID: randomTaskID(), KeyID: keyID, Label: label,
+		ID: randomTaskID(), KeyID: keyID, Provider: providerID, Label: label,
 		State: "running", Steps: []Step{},
 		CreatedAt: time.Now().UnixMilli(),
 	}
@@ -133,7 +167,7 @@ func (m *Manager) newTaskLocked(keyID, label string) *Task {
 // BeginCreate 原子地完成「幂等查重 → 建任务 → 登记 requestId → 启动」：
 // 并发相同 requestId 的请求只会创建一个任务（防连点重复开真机烧钱）。
 // 返回 (任务, 是否重复)。
-func (m *Manager) BeginCreate(requestID, keyID, label string, payload map[string]any, saveScript bool) (*Task, bool) {
+func (m *Manager) BeginCreate(requestID, keyID, providerID, label string, req provider.CreateRequest, saveScript bool) (*Task, bool) {
 	m.mu.Lock()
 	if requestID != "" {
 		if id, ok := m.dedupe[requestID]; ok && m.tasks[id] != nil {
@@ -142,9 +176,9 @@ func (m *Manager) BeginCreate(requestID, keyID, label string, payload map[string
 			return t, true
 		}
 	}
-	t := m.newTaskLocked(keyID, label)
+	t := m.newTaskLocked(keyID, providerID, label)
 	m.step(t, "提交创建请求", "pending", "")
-	if ud, ok := payload["user_data"].(string); ok && ud != "" {
+	if req.Script != "" {
 		m.step(t, "注入开机脚本", "pending", "")
 	}
 	m.step(t, "等待实例就绪", "pending", "")
@@ -166,7 +200,7 @@ func (m *Manager) BeginCreate(requestID, keyID, label string, payload map[string
 	}
 	m.mu.Unlock()
 
-	m.RunCreate(t, payload, saveScript)
+	m.RunCreate(t, req, saveScript)
 	return t, false
 }
 
@@ -237,69 +271,62 @@ func (m *Manager) WaitDone(taskID string, maxWait time.Duration) (*Task, error) 
 	return nil, fmt.Errorf("等待任务完成超时")
 }
 
+// instanceKey 是实例级配置的命名空间 key。
+func instanceKey(providerID, instanceID string) string {
+	return store.InstanceKey(providerID, instanceID)
+}
+
 // ---------- 创建 ----------
 
 // RunCreate 提交创建请求，异步执行：提交 → 存密码/脚本 → 等就绪。
-func (m *Manager) RunCreate(t *Task, payload map[string]any, saveScript bool) {
-	go m.runCreate(t, payload, saveScript)
+func (m *Manager) RunCreate(t *Task, req provider.CreateRequest, saveScript bool) {
+	go m.runCreate(t, req, saveScript)
 }
 
-func (m *Manager) runCreate(t *Task, payload map[string]any, saveScript bool) {
+func (m *Manager) runCreate(t *Task, req provider.CreateRequest, saveScript bool) {
 	d := m.deps
-	client := d.NewClient(t.KeyID)
-	stepLabel := "提交创建请求"
-	m.step(t, stepLabel, "running", "")
-	raw, err := client.CreateInstance(payload)
-	if err != nil {
-		m.step(t, stepLabel, "fail", err.Error())
-		t.setFinal("failed", err.Error(), "", "", "")
-		return
-	}
-	inst := vultr.NormalizeMap(raw)
-	m.step(t, stepLabel, "ok", inst.ID)
-	// Vultr 的 default_password 只在创建响应里给一次，加密存下来；
-	// 请求里指定了自定义密码时优先用它（Vultr 响应可能不回显）
-	password, _ := payload["default_password"].(string)
-	if password == "" {
-		password = inst.DefaultPassword
-	}
-	if password != "" {
-		d.Store.SetPassword(inst.ID, password)
-	}
-	if saveScript {
-		if ud, ok := payload["user_data"].(string); ok {
-			if decoded, err := base64.StdEncoding.DecodeString(ud); err == nil {
-				d.Store.SetScript(inst.ID, string(decoded))
-			} else {
-				d.Store.SetScript(inst.ID, ud)
-			}
-		}
-	}
-	if ud, ok := payload["user_data"].(string); ok && ud != "" {
-		m.step(t, "注入开机脚本", "ok", "cloud-init user_data（Vultr 无串口控制台，仅创建时注入）")
-	}
-	final, err := m.waitReady(client, inst.ID, t)
+	module, token, err := d.Module(t.KeyID)
 	if err != nil {
 		t.setFinal("failed", err.Error(), "", "", "")
 		return
 	}
-	m.finishCreate(t, client, final)
+	res, err := module.Create(context.Background(), token, req, func(label, status, detail string) {
+		m.step(t, label, status, detail)
+	})
+	if err != nil {
+		t.setFinal("failed", err.Error(), "", "", "")
+		return
+	}
+	ik := instanceKey(module.ID(), res.Instance.ID)
+	if res.Password != "" {
+		d.Store.SetPassword(ik, res.Password)
+	}
+	if saveScript && req.Script != "" {
+		d.Store.SetScript(ik, req.Script)
+	}
+	if req.Script != "" {
+		m.step(t, "注入开机脚本", "ok", "创建时注入（cloud-init / user_data）")
+	}
+	final, err := m.waitReady(module, token, res.Instance.ID, t)
+	if err != nil {
+		t.setFinal("failed", err.Error(), "", "", "")
+		return
+	}
+	m.finishCreate(t, module, final)
 }
 
-func (m *Manager) waitReady(client *vultr.Client, instanceID string, t *Task) (vultr.Instance, error) {
+func (m *Manager) waitReady(module provider.Module, token, instanceID string, t *Task) (provider.Instance, error) {
 	// 自适应轮询 + 总时限 10 分钟：前 30 秒每 2 秒查一次（实例通常
-	// 60~90 秒就绪），之后逐步放宽到 15 秒——固定 3 秒轮询会让长任务
-	// 白白发几十次 API 请求。deadline 保证总时长不变。
+	// 60~90 秒就绪），之后逐步放宽到 15 秒。deadline 保证总时长不变。
 	deadline := time.Now().Add(pollMax * pollInterval)
 	for i := 0; ; i++ {
-		raw, err := client.GetInstance(instanceID)
+		inst, err := module.GetInstance(context.Background(), token, instanceID)
 		if err != nil {
-			return vultr.Instance{}, err
+			return provider.Instance{}, err
 		}
-		inst := vultr.NormalizeMap(raw)
 		m.step(t, "等待实例就绪", "running",
 			fmt.Sprintf("status=%s power=%s ip=%s", inst.Status, inst.PowerStatus, orDash(inst.MainIP)))
-		if inst.Status == "active" && inst.PowerStatus == "running" && inst.MainIP != "" {
+		if inst.Running() {
 			return inst, nil
 		}
 		interval := pollInterval
@@ -309,7 +336,7 @@ func (m *Manager) waitReady(client *vultr.Client, instanceID string, t *Task) (v
 			interval = 5 * time.Second
 		}
 		if time.Now().Add(interval).After(deadline) {
-			return vultr.Instance{}, fmt.Errorf("等待实例就绪超时（10 分钟）")
+			return provider.Instance{}, fmt.Errorf("等待实例就绪超时（10 分钟）")
 		}
 		time.Sleep(interval)
 	}
@@ -322,138 +349,173 @@ func orDash(s string) string {
 	return s
 }
 
-func (m *Manager) finishCreate(t *Task, client *vultr.Client, inst vultr.Instance) {
+func (m *Manager) finishCreate(t *Task, module provider.Module, inst provider.Instance) {
 	d := m.deps
 	m.step(t, "等待实例就绪", "ok", inst.MainIP)
-	// 更新缓存，让新实例立即可操作
-	cache := d.Store.GetCache(t.KeyID)
+	m.upsertCache(t.KeyID, module.ID(), inst)
+	t.setFinal("done", "", inst.ID, inst.MainIP, convert.SSHCommand(inst, d.SSHPort))
+}
+
+// upsertCache 把实例写入账号缓存（新建/重建后立即可操作）。
+func (m *Manager) upsertCache(keyID, providerID string, inst provider.Instance) {
+	d := m.deps
+	ik := instanceKey(providerID, inst.ID)
+	cache := d.Store.GetCache(keyID)
 	var list []store.Instance
 	if cache != nil {
 		list = cache.Instances
 	}
-	filtered := list[:0]
+	filtered := make([]store.Instance, 0, len(list)+1)
 	for _, x := range list {
 		if x.ID != inst.ID {
 			filtered = append(filtered, x)
 		}
 	}
-	public := vultr.PublicInstance(inst, t.KeyID, "", d.SSHPort, d.Store.GetPassword(inst.ID) != "")
+	public := convert.StoreInstance(inst, providerID, keyID, "", d.SSHPort, d.Store.GetPassword(ik) != "")
 	filtered = append([]store.Instance{public}, filtered...)
-	d.Store.SetCache(t.KeyID, filtered)
-
-	t.setFinal("done", "", inst.ID, inst.MainIP, vultr.SSHCommand(inst, d.SSHPort))
+	d.Store.SetCache(keyID, filtered)
 }
+
+// removeFromCache 从账号缓存移除实例。
+func (m *Manager) removeFromCache(keyID, instanceID string) {
+	if cache := m.deps.Store.GetCache(keyID); cache != nil {
+		list := make([]store.Instance, 0, len(cache.Instances))
+		for _, x := range cache.Instances {
+			if x.ID != instanceID {
+				list = append(list, x)
+			}
+		}
+		m.deps.Store.SetCache(keyID, list)
+	}
+}
+
+// ---------- 重建 / 恢复 ----------
 
 // RunRebuild 删除旧实例并以相同配置创建新实例（开机脚本与自愈配置自动跟随）。
 func (m *Manager) RunRebuild(t *Task, oldID string, overrides map[string]any) {
-	go m.runRebuild(t, oldID, overrides)
+	// 同步登记「旧实例正在重建」：守护循环下一轮看到旧实例消失时
+	// 必须跳过，否则会把它当成外部删除又重建一台（双份计费）。
+	m.markBusy(oldID)
+	go func() {
+		defer m.clearBusy(oldID)
+		m.runRebuild(t, oldID, overrides)
+	}()
 }
 
 func (m *Manager) runRebuild(t *Task, oldID string, overrides map[string]any) {
 	d := m.deps
-	client := d.NewClient(t.KeyID)
+	module, token, err := d.Module(t.KeyID)
+	if err != nil {
+		m.failRebuild(t, err)
+		return
+	}
+	old, err := m.resolveOld(module, token, t.KeyID, oldID)
+	if err != nil {
+		m.failRebuild(t, err)
+		return
+	}
+	ik := instanceKey(module.ID(), oldID)
+	script := d.Store.GetScript(ik)
+	oldPw := d.Store.GetPassword(ik)
 
-	var old vultr.Instance
-	cache := d.Store.GetCache(t.KeyID)
-	found := false
-	if cache != nil {
+	res, err := module.Rebuild(context.Background(), token, old, script, oldPw, overrides, func(label, status, detail string) {
+		m.step(t, label, status, detail)
+	})
+	if err != nil {
+		m.failRebuild(t, err)
+		return
+	}
+	final, err := m.waitReady(module, token, res.Instance.ID, t)
+	if err != nil {
+		m.failRebuild(t, err)
+		return
+	}
+	res.Instance = final
+	m.afterRecreate(t, module, oldID, oldPw, script, res)
+}
+
+// RunRecreate 外部删除后自动重建：旧实例已不存在，用本地保存的配置原样重建，
+// 开机脚本 / 自愈配置 / DDNS 配置全部迁移到新实例。绝不能再删旧实例。
+func (m *Manager) RunRecreate(t *Task, oldID string) {
+	m.markBusy(oldID)
+	go func() {
+		defer m.clearBusy(oldID)
+		m.runRecreate(t, oldID)
+	}()
+}
+
+func (m *Manager) runRecreate(t *Task, oldID string) {
+	d := m.deps
+	module, token, err := d.Module(t.KeyID)
+	if err != nil {
+		m.failRecreate(t, err)
+		return
+	}
+	old, err := m.resolveOld(module, token, t.KeyID, oldID)
+	if err != nil {
+		m.failRecreate(t, err)
+		return
+	}
+	ik := instanceKey(module.ID(), oldID)
+	script := d.Store.GetScript(ik)
+	oldPw := d.Store.GetPassword(ik)
+
+	res, err := module.Recreate(context.Background(), token, old, script, oldPw, func(label, status, detail string) {
+		m.step(t, label, status, detail)
+	})
+	if err != nil {
+		m.failRecreate(t, err)
+		return
+	}
+	final, err := m.waitReady(module, token, res.Instance.ID, t)
+	if err != nil {
+		m.failRecreate(t, err)
+		return
+	}
+	res.Instance = final
+	m.afterRecreate(t, module, oldID, oldPw, script, res)
+}
+
+// resolveOld 优先用缓存里的实例配置；缓存没有时实时拉取。
+func (m *Manager) resolveOld(module provider.Module, token, keyID, oldID string) (provider.Instance, error) {
+	if cache := m.deps.Store.GetCache(keyID); cache != nil {
 		for _, x := range cache.Instances {
 			if x.ID == oldID {
-				old = storeToVultr(x)
-				found = true
-				break
+				return convert.ToProvider(x), nil
 			}
 		}
 	}
-	if !found {
-		// 缓存里没有（例如自愈触发时还未刷新过列表），实时拉取配置
-		raw, err := client.GetInstance(oldID)
-		if err != nil {
-			m.failRebuild(t, err)
-			return
-		}
-		old = vultr.NormalizeMap(raw)
-	}
-	script := d.Store.GetScript(oldID)
+	return module.GetInstance(context.Background(), token, oldID)
+}
 
-	m.step(t, "删除旧实例", "running", "")
-	if err := client.DeleteInstance(oldID); err != nil {
-		m.failRebuild(t, err)
-		return
-	}
-	m.step(t, "删除旧实例", "ok", "旧实例磁盘数据已销毁")
+// afterRecreate 处理重建后的收尾：密码/脚本/自愈/DDNS 迁移、缓存更新、DDNS 同步。
+func (m *Manager) afterRecreate(t *Task, module provider.Module, oldID, oldPw, script string, res provider.CreateResult) {
+	d := m.deps
+	newID := res.Instance.ID
+	oldIK := instanceKey(module.ID(), oldID)
+	newIK := instanceKey(module.ID(), newID)
 
-	payload := map[string]any{
-		"region":           old.Region,
-		"plan":             old.Plan,
-		"os_id":            old.OsID,
-		"label":            old.Label,
-		"hostname":         old.Hostname,
-		"tags":             old.Tags,
-		"activation_email": false,
-	}
-	if script != "" {
-		payload["user_data"] = base64.StdEncoding.EncodeToString([]byte(script))
-	}
-	// 重建沿用旧实例的 SSH 密码：Vultr 重建默认重新生成密码，
-	// 沿用则 SSH 凭证不变（旧密码已加密保存在本地）
-	if oldPw := d.Store.GetPassword(oldID); oldPw != "" {
-		payload["default_password"] = oldPw
-	}
-	// IPv6 重建保留：上游 features 含 "ipv6" 时回传 enable_ipv6，避免重建后丢 IPv6
-	if slices.Contains(old.Features, "ipv6") {
-		payload["enable_ipv6"] = true
-	}
-	for k, v := range overrides {
-		payload[k] = v
-	}
-
-	m.step(t, "以相同配置创建新实例", "running", "")
-	createdRaw, err := client.CreateInstance(payload)
-	if err != nil {
-		m.failRebuild(t, err)
-		return
-	}
-	created := vultr.NormalizeMap(createdRaw)
-	m.step(t, "以相同配置创建新实例", "ok", created.ID)
-	// 响应回显了密码用它；没回显则沿用旧密码——绝不能丢
-	password := created.DefaultPassword
+	password := res.Password
 	if password == "" {
-		if oldPw := d.Store.GetPassword(oldID); oldPw != "" {
-			password = oldPw
-		}
+		password = oldPw // 绝不能丢旧密码
 	}
 	if password != "" {
-		d.Store.SetPassword(created.ID, password)
+		d.Store.SetPassword(newIK, password)
 	}
-	d.Store.SetPassword(oldID, "")
+	d.Store.SetPassword(oldIK, "")
 	if script != "" {
-		d.Store.SetScript(created.ID, script)
+		d.Store.SetScript(newIK, script)
 	}
-
-	final, err := m.waitReady(client, created.ID, t)
-	if err != nil {
-		m.failRebuild(t, err)
-		return
-	}
-	d.Store.MoveScript(oldID, created.ID)
-	d.Store.MoveSelfHeal(oldID, created.ID)
-	d.Store.MoveDDNS(oldID, created.ID)
-	// 从缓存移除旧实例，避免残留
-	if cache := d.Store.GetCache(t.KeyID); cache != nil {
-		var list []store.Instance
-		for _, x := range cache.Instances {
-			if x.ID != oldID {
-				list = append(list, x)
-			}
-		}
-		d.Store.SetCache(t.KeyID, list)
-	}
+	d.Store.MoveScript(oldIK, newIK)
+	d.Store.MoveSelfHeal(oldIK, newIK)
+	d.Store.MoveDDNS(oldIK, newIK)
+	m.removeFromCache(t.KeyID, oldID)
+	m.upsertCache(t.KeyID, module.ID(), res.Instance)
 	// 重建换 IP：DDNS 记录立即同步（不等监测周期）
 	if d.SyncDDNS != nil {
-		d.SyncDDNS(created.ID)
+		d.SyncDDNS(module.ID(), newID)
 	}
-	m.finishCreate(t, client, final)
+	t.setFinal("done", "", newID, res.Instance.MainIP, convert.SSHCommand(res.Instance, d.SSHPort))
 }
 
 func (m *Manager) failRebuild(t *Task, err error) {
@@ -462,21 +524,27 @@ func (m *Manager) failRebuild(t *Task, err error) {
 		fmt.Sprintf("%s 失败：%s", t.Label, err.Error()))
 }
 
+func (m *Manager) failRecreate(t *Task, err error) {
+	t.setFinal("failed", err.Error(), "", "", "")
+	m.deps.Store.AddEvent("recreate", "error",
+		fmt.Sprintf("%s 失败：%s", t.Label, err.Error()))
+}
+
 // NewCreateTask 创建一个「创建实例」任务并启动。
-func (m *Manager) NewCreateTask(keyID, label string, payload map[string]any, saveScript bool) *Task {
-	t := m.newTask(keyID, label)
+func (m *Manager) NewCreateTask(keyID, providerID, label string, req provider.CreateRequest, saveScript bool) *Task {
+	t := m.newTask(keyID, providerID, label)
 	m.pendingStep(t, "提交创建请求")
-	if ud, ok := payload["user_data"].(string); ok && ud != "" {
+	if req.Script != "" {
 		m.pendingStep(t, "注入开机脚本")
 	}
 	m.pendingStep(t, "等待实例就绪")
-	m.RunCreate(t, payload, saveScript)
+	m.RunCreate(t, req, saveScript)
 	return t
 }
 
 // NewRebuildTask 创建一个「删机重建」任务并启动。
-func (m *Manager) NewRebuildTask(keyID, label, oldID string, overrides map[string]any) *Task {
-	t := m.newTask(keyID, label)
+func (m *Manager) NewRebuildTask(keyID, providerID, label, oldID string, overrides map[string]any) *Task {
+	t := m.newTask(keyID, providerID, label)
 	for _, l := range []string{"删除旧实例", "以相同配置创建新实例", "等待实例就绪"} {
 		m.pendingStep(t, l)
 	}
@@ -484,129 +552,12 @@ func (m *Manager) NewRebuildTask(keyID, label, oldID string, overrides map[strin
 	return t
 }
 
-// NewRecreateTask 创建一个「外部删除后自动重建」任务并启动：
-// 旧实例已不在 Vultr（被外部删除），用本地保存的配置原样重建一个新实例，
-// 开机脚本 / 自愈配置 / DDNS 配置全部迁移到新实例。绝不能再删旧实例（已不存在）。
-func (m *Manager) NewRecreateTask(keyID, label, oldID string) *Task {
-	t := m.newTask(keyID, label)
+// NewRecreateTask 创建一个「外部删除后自动重建」任务并启动。
+func (m *Manager) NewRecreateTask(keyID, providerID, label, oldID string) *Task {
+	t := m.newTask(keyID, providerID, label)
 	for _, l := range []string{"以保存配置重建实例", "等待实例就绪"} {
 		m.pendingStep(t, l)
 	}
 	m.RunRecreate(t, oldID)
 	return t
-}
-
-// buildRecreatePayload 从缓存实例 + 保存的开机脚本还原创建参数（一模一样重建）。
-func buildRecreatePayload(old vultr.Instance, script string) map[string]any {
-	payload := map[string]any{
-		"region":           old.Region,
-		"plan":             old.Plan,
-		"os_id":            old.OsID,
-		"label":            old.Label,
-		"hostname":         old.Hostname,
-		"tags":             old.Tags,
-		"activation_email": false,
-	}
-	if script != "" {
-		payload["user_data"] = base64.StdEncoding.EncodeToString([]byte(script))
-	}
-	// IPv6 重建保留：上游 features 含 "ipv6" 时回传 enable_ipv6，避免重建后丢 IPv6
-	if slices.Contains(old.Features, "ipv6") {
-		payload["enable_ipv6"] = true
-	}
-	return payload
-}
-
-func (m *Manager) RunRecreate(t *Task, oldID string) {
-	go m.runRecreate(t, oldID)
-}
-
-func (m *Manager) runRecreate(t *Task, oldID string) {
-	d := m.deps
-	client := d.NewClient(t.KeyID)
-
-	var old vultr.Instance
-	cache := d.Store.GetCache(t.KeyID)
-	found := false
-	if cache != nil {
-		for _, x := range cache.Instances {
-			if x.ID == oldID {
-				old = storeToVultr(x)
-				found = true
-				break
-			}
-		}
-	}
-	if !found {
-		m.failRecreate(t, fmt.Errorf("本地缓存里没有实例 %s，无法还原配置", oldID))
-		return
-	}
-	script := d.Store.GetScript(oldID)
-	// 重建沿用旧实例的 SSH 密码（Vultr 重建默认重新生成，沿用则 SSH 凭证不变）
-	oldPw := d.Store.GetPassword(oldID)
-
-	m.step(t, "以保存配置重建实例", "running", "")
-	payload := buildRecreatePayload(old, script)
-	if oldPw != "" {
-		payload["default_password"] = oldPw
-	}
-	createdRaw, err := client.CreateInstance(payload)
-	if err != nil {
-		m.failRecreate(t, err)
-		return
-	}
-	created := vultr.NormalizeMap(createdRaw)
-	m.step(t, "以保存配置重建实例", "ok", created.ID)
-	// 响应回显了密码用它；没回显（部分 API 行为）则沿用旧密码——绝不能丢
-	password := created.DefaultPassword
-	if password == "" {
-		password = oldPw
-	}
-	if password != "" {
-		d.Store.SetPassword(created.ID, password)
-	}
-	d.Store.SetPassword(oldID, "") // 旧实例已不存在，清掉残留密码记录
-
-	final, err := m.waitReady(client, created.ID, t)
-	if err != nil {
-		m.failRecreate(t, err)
-		return
-	}
-	d.Store.MoveScript(oldID, created.ID)
-	d.Store.MoveSelfHeal(oldID, created.ID)
-	d.Store.MoveDDNS(oldID, created.ID)
-	// 从缓存移除旧实例、加入新实例
-	if cache := d.Store.GetCache(t.KeyID); cache != nil {
-		var list []store.Instance
-		for _, x := range cache.Instances {
-			if x.ID != oldID {
-				list = append(list, x)
-			}
-		}
-		public := vultr.PublicInstance(final, t.KeyID, "", d.SSHPort, d.Store.GetPassword(created.ID) != "")
-		list = append([]store.Instance{public}, list...)
-		d.Store.SetCache(t.KeyID, list)
-	}
-	// 重建换 IP：DDNS 记录立即同步（不等监测周期）
-	if d.SyncDDNS != nil {
-		d.SyncDDNS(created.ID)
-	}
-	m.finishCreate(t, client, final)
-}
-
-func (m *Manager) failRecreate(t *Task, err error) {
-	t.setFinal("failed", err.Error(), "", "", "")
-	m.deps.Store.AddEvent("recreate", "error",
-		fmt.Sprintf("%s 失败：%s", t.Label, err.Error()))
-}
-
-// storeToVultr 把缓存实例转成 vultr 实例（重建时读配置用）。
-func storeToVultr(x store.Instance) vultr.Instance {
-	return vultr.Instance{
-		ID: x.ID, Label: x.Label, Hostname: x.Hostname, Status: x.Status,
-		PowerStatus: x.PowerStatus, ServerStatus: x.ServerStatus, Region: x.Region,
-		Plan: x.Plan, OS: x.OS, OsID: x.OsID, MainIP: x.MainIP, V4: x.V4, V6: x.V6,
-		VcpuCount: x.VcpuCount, Ram: x.Ram, Disk: x.Disk, Tags: x.Tags,
-		DateCreated: x.DateCreated, Features: x.Features,
-	}
 }

@@ -11,6 +11,7 @@ export interface Key {
   id: string
   label: string
   tail: string
+  provider?: string
   invalidated?: boolean
   pendingReplace?: boolean
   hasReplacement?: boolean
@@ -22,6 +23,7 @@ export interface Key {
 
 export interface Health {
   keyId: string
+  provider?: string
   verdict: string
   available?: number
   ok?: boolean
@@ -34,6 +36,7 @@ export interface Health {
 export interface Instance {
   id: string
   label?: string
+  provider?: string
   status?: string
   powerStatus?: string
   region?: string

@@ -3,12 +3,14 @@
 // 安全约定：
 //   - 每个路由显式声明是否需要登录与所需权限，默认拒绝
 //   - resolveInstance 只查当前用户自己的实例缓存，防越权（IDOR）
-//   - 上游 Vultr 的 401 不当「面板会话过期」，统一按 400 返回，避免误踢下线
+//   - 上游云厂商的 401 不当「面板会话过期」，统一按 400 返回，避免误踢下线
 //   - 请求体限 1MB；错误响应只给简短信息，不泄露堆栈/SQL/内部路径
+//
+// 多厂商：所有云操作都经 provider.Module 分发；新增面板只需注册模块。
 package server
 
 import (
-	"encoding/base64"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,24 +21,29 @@ import (
 	"time"
 
 	"vultr-panel/internal/cf"
+	"vultr-panel/internal/convert"
 	"vultr-panel/internal/monitor"
 	"vultr-panel/internal/probe"
+	"vultr-panel/internal/provider"
+	"vultr-panel/internal/provider/digitalocean"
+	"vultr-panel/internal/provider/linode"
+	"vultr-panel/internal/provider/vultr"
 	"vultr-panel/internal/store"
 	"vultr-panel/internal/task"
-	"vultr-panel/internal/vultr"
 )
 
 // Config 是面板运行配置（来自环境变量）。
 type Config struct {
-	Bind          string
-	Port          int
-	StatePath     string
-	SecretPath    string
-	Secret        string // VULTR_PANEL_SECRET_KEY
-	SSHPort       int
-	APIBase       string
-	MonitorTickMs int
-	SelfHealProbe string // PANEL_SELF_HEAL_PROBE（空 = probe.DefaultBlockCheckAPI）
+	Bind       string
+	Port       int
+	StatePath  string
+	SecretPath string
+	Secret     string // PANEL_SECRET_KEY
+	SSHPort    int
+	// ProviderAPIBase 按厂商覆盖 API 地址（测试指向 mock；空 = 官方地址）。
+	ProviderAPIBase map[string]string
+	MonitorTickMs   int
+	SelfHealProbe   string // PANEL_SELF_HEAL_PROBE（空 = probe.DefaultBlockCheckAPI）
 }
 
 const (
@@ -47,14 +54,21 @@ const (
 
 // Server 聚合所有依赖。
 type Server struct {
-	cfg     Config
-	store   *store.Store
-	tasks   *task.Manager
-	monitor *monitor.Monitor
+	cfg       Config
+	store     *store.Store
+	tasks     *task.Manager
+	monitor   *monitor.Monitor
+	providers *provider.Registry
 }
 
 func New(cfg Config, st *store.Store) (*Server, error) {
 	s := &Server{cfg: cfg, store: st}
+	// 注册云厂商模块：新增面板在这里加一行，前端 providers 注册表同步加一份描述。
+	s.providers = provider.NewRegistry(
+		vultr.NewModule(cfg.ProviderAPIBase["vultr"]),
+		linode.NewModule(cfg.ProviderAPIBase["linode"]),
+		digitalocean.NewModule(cfg.ProviderAPIBase["digitalocean"]),
+	)
 	// 探测接口默认走国内 ipcheck API；PANEL_SELF_HEAL_PROBE 可覆盖
 	selfHealProbe := cfg.SelfHealProbe
 	if selfHealProbe == "" {
@@ -62,21 +76,21 @@ func New(cfg Config, st *store.Store) (*Server, error) {
 	}
 	s.monitor = monitor.New(monitor.Deps{
 		Store:             st,
-		NewClient:         s.newClient,
+		Module:            s.moduleFor,
 		GetInstance:       s.getInstanceLive,
 		ListInstancesLive: s.listInstancesLive,
 		RebuildInstance:   s.rebuildInstance,
 		RecreateInstance:  s.recreateInstance,
-
-		SelfHealProbe: selfHealProbe,
-		MonthlyBurn:   s.monthlyBurn,
-		APIBase:       s.cfg.APIBase,
+		SelfHealProbe:     selfHealProbe,
+		MonthlyBurn:       s.monthlyBurn,
+		// 闭包延迟取 s.tasks：monitor 先于 tasks 构造（tasks 又依赖 monitor.SyncDDNSFor）。
+		IsBusy: func(instanceID string) bool { return s.tasks != nil && s.tasks.IsBusy(instanceID) },
 	})
 	s.tasks = task.NewManager(task.Deps{
-		Store:     st,
-		NewClient: s.newClient,
-		SSHPort:   cfg.SSHPort,
-		SyncDDNS:  s.monitor.SyncDDNSFor,
+		Store:    st,
+		Module:   s.moduleFor,
+		SSHPort:  cfg.SSHPort,
+		SyncDDNS: s.monitor.SyncDDNSFor,
 	})
 	return s, nil
 }
@@ -86,72 +100,79 @@ func (s *Server) StartMonitor(tickMs, guardMs int) {
 	s.monitor.Start(tickMs, guardMs)
 }
 
-func (s *Server) newClient(keyID string) *vultr.Client {
+// moduleFor 返回账号对应的厂商模块与明文 token。
+func (s *Server) moduleFor(keyID string) (provider.Module, string, error) {
+	k, err := s.store.GetKey(keyID)
+	if err != nil {
+		return nil, "", err
+	}
+	m := s.providers.MustGet(k.Provider)
+	if m == nil {
+		return nil, "", fmt.Errorf("未知的云厂商模块：%s", k.Provider)
+	}
 	token, err := s.store.KeyToken(keyID)
 	if err != nil {
-		// 账号已作废 / Key 不存在：返回带默认 http.Client 的空 Token 客户端，
-		// 请求会 401 失败而不是 nil 指针崩溃
-		return vultr.New("", s.cfg.APIBase)
+		return m, "", err
 	}
-	return vultr.New(token, s.cfg.APIBase)
+	return m, token, nil
 }
 
-func (s *Server) getInstanceLive(keyID, instanceID string) *vultr.Instance {
-	raw, err := s.newClient(keyID).GetInstance(instanceID)
-	if err != nil {
-		if c := s.store.GetCache(keyID); c != nil {
-			for _, x := range c.Instances {
-				if x.ID == instanceID {
-					return &vultr.Instance{
-						ID: x.ID, Label: x.Label, Hostname: x.Hostname,
-						Status: x.Status, PowerStatus: x.PowerStatus,
-						Region: x.Region, Plan: x.Plan, OsID: x.OsID,
-						MainIP: x.MainIP, V4: x.V4, V6: x.V6, Tags: x.Tags,
-					}
-				}
+func (s *Server) getInstanceLive(keyID, instanceID string) *provider.Instance {
+	if m, token, err := s.moduleFor(keyID); err == nil {
+		if inst, gerr := m.GetInstance(context.Background(), token, instanceID); gerr == nil {
+			return &inst
+		}
+	}
+	if c := s.store.GetCache(keyID); c != nil {
+		for _, x := range c.Instances {
+			if x.ID == instanceID {
+				p := convert.ToProvider(x)
+				return &p
 			}
 		}
-		return nil
 	}
-	inst := vultr.NormalizeMap(raw)
-	return &inst
+	return nil
 }
 
-func (s *Server) listInstancesLive(keyID string) ([]vultr.Instance, error) {
-	raw, err := s.newClient(keyID).ListInstances()
+func (s *Server) listInstancesLive(keyID string) ([]provider.Instance, error) {
+	m, token, err := s.moduleFor(keyID)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]vultr.Instance, 0, len(raw))
-	for _, m := range raw {
-		out = append(out, vultr.NormalizeMap(m))
-	}
-	return out, nil
+	return m.ListInstances(context.Background(), token)
 }
 
 func (s *Server) rebuildInstance(keyID, instanceID, reason string) string {
-	t := s.tasks.NewRebuildTask(keyID, reason+" "+instanceID, instanceID, nil)
+	providerID := ""
+	if k, err := s.store.GetKey(keyID); err == nil {
+		providerID = k.Provider
+	}
+	t := s.tasks.NewRebuildTask(keyID, providerID, reason+" "+instanceID, instanceID, nil)
 	return t.ID
 }
 
-// recreateInstance 用保存的配置重建被外部删除的实例（旧实例已不在 Vultr）。
+// recreateInstance 用保存的配置重建被外部删除的实例（旧实例已不在云端）。
 func (s *Server) recreateInstance(keyID, instanceID, reason string) string {
 	c := s.store.GetCache(keyID)
 	label := instanceID
+	providerID := ""
 	if c != nil {
 		for _, x := range c.Instances {
-			if x.ID == instanceID && x.Label != "" {
-				label = x.Label
+			if x.ID == instanceID {
+				if x.Label != "" {
+					label = x.Label
+				}
+				providerID = x.Provider
 				break
 			}
 		}
 	}
-	t := s.tasks.NewRecreateTask(keyID, reason+" "+label, instanceID)
-	return t.ID
-}
-
-func (s *Server) createOnAccount(keyID string, payload map[string]any, label string) string {
-	t := s.tasks.NewCreateTask(keyID, label, payload, false)
+	if providerID == "" {
+		if k, err := s.store.GetKey(keyID); err == nil {
+			providerID = k.Provider
+		}
+	}
+	t := s.tasks.NewRecreateTask(keyID, providerID, reason+" "+label, instanceID)
 	return t.ID
 }
 
@@ -170,12 +191,11 @@ func fail(w http.ResponseWriter, code int, msg string) {
 
 func failErr(w http.ResponseWriter, err error) {
 	code := 400
-	var ve *vultr.VultrError
-	if errors.As(err, &ve) {
-		code = 400 // 上游 Vultr 的 401/403 不能当「面板会话过期」，统一 400
-	} else if e, ok := err.(*httpError); ok {
+	var e *httpError
+	if errors.As(err, &e) {
 		code = e.code
 	}
+	// 上游云厂商的 401/403 不能当「面板会话过期」，统一 400
 	fail(w, code, err.Error())
 }
 
@@ -219,7 +239,6 @@ func parseCookies(r *http.Request) map[string]string {
 }
 
 // userFromRequest 从 cookie 解析会话；perm 非空时还需该权限。
-// perm="" 仅要求登录（Node 版语义：null=公开，”=需登录，其余=需该权限）。
 func (s *Server) userFromRequest(r *http.Request, perm string) (map[string]any, error) {
 	token := parseCookies(r)[sessionCookie]
 	user := s.store.VerifySession(token)
@@ -257,140 +276,78 @@ func (s *Server) auth(perm string, h http.HandlerFunc) http.HandlerFunc {
 
 // ---------- 实例工具 ----------
 
-// resolveInstance 从当前用户的缓存里定位实例，顺便拿到它归属的 API Key。
+// resolveInstance 从当前用户的缓存里定位实例，顺便拿到它归属的 API Key 与厂商。
 // 这样用户不能拿自己的身份去操作别人的实例。
-// 用 FindInstance 按 key 查找单实例拷贝，避免 GetCache 把该用户所有账号的
-// 实例列表整体深拷贝（每次开关机请求都要走这条路径）。
-func (s *Server) resolveInstance(user map[string]any, instanceID string) (keyID string, inst *store.Instance, err error) {
+func (s *Server) resolveInstance(user map[string]any, instanceID string) (keyID, providerID string, inst *store.Instance, err error) {
 	uid := userIDOf(user)
 	for _, k := range s.store.KeysForUser(uid) {
 		if inst := s.store.FindInstance(k.ID, instanceID); inst != nil {
-			return k.ID, inst, nil
+			return k.ID, k.Provider, inst, nil
 		}
 	}
-	return "", nil, notFound("实例不在缓存中，请先点击「刷新」。若为刚创建的实例，请等待任务完成")
+	return "", "", nil, notFound("实例不在缓存中，请先点击「刷新」。若为刚创建的实例，请等待任务完成")
 }
 
 // publicInstanceForList 构造 API 响应里的实例对象（绝不含明文密码）。
 func (s *Server) publicInstanceForList(inst *store.Instance, keyID, keyLabel string, sshPort int) map[string]any {
-	return map[string]any{
-		"id":              inst.ID,
-		"label":           inst.Label,
-		"hostname":        inst.Hostname,
-		"status":          inst.Status,
-		"powerStatus":     inst.PowerStatus,
-		"serverStatus":    inst.ServerStatus,
-		"region":          inst.Region,
-		"plan":            inst.Plan,
-		"os":              inst.OS,
-		"osId":            inst.OsID,
-		"mainIp":          inst.MainIP,
-		"v4":              inst.V4,
-		"v6":              inst.V6,
-		"vcpuCount":       inst.VcpuCount,
-		"ram":             inst.Ram,
-		"disk":            inst.Disk,
-		"tags":            inst.Tags,
-		"dateCreated":     inst.DateCreated,
-		"firewallGroupId": inst.FirewallGroupID,
-		"features":        inst.Features,
-		"keyId":           keyID,
-		"keyLabel":        keyLabel,
-		"sshCommand":      inst.SSHCommand,
-		"hasPassword":     inst.HasPassword,
-	}
+	return convert.PublicInstance(inst, keyID, keyLabel, sshPort)
 }
 
 // ---------- 选项缓存 ----------
 
-func (s *Server) loadOptions(force bool) (*store.Options, error) {
+func (s *Server) loadOptions(providerID string, force bool) (*store.Options, error) {
+	if providerID == "" {
+		providerID = provider.DefaultID
+	}
 	if !force {
-		if c := s.store.GetOptions(); c != nil && time.Now().UnixMilli()-c.FetchedAt < 3600_000 {
+		if c := s.store.GetOptions(providerID); c != nil && time.Now().UnixMilli()-c.FetchedAt < 3600_000 {
 			return c, nil
 		}
 	}
-	keys := s.store.ListKeys("")
-	if len(keys) == 0 {
-		return nil, badRequest("尚未添加任何 Vultr API Key")
+	var keyID string
+	for _, k := range s.store.ListKeys("") {
+		if k.Provider == providerID {
+			keyID = k.ID
+			break
+		}
 	}
-	client := s.newClient(keys[0].ID)
-
-	// 多接口并行拉取（Node 版 Promise.all）；regions/plans/os 任一失败即报错
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	var regions, plans, os, sshKeys, startupScripts []map[string]any
-	fetch := func(dst *[]map[string]any, fn func() ([]map[string]any, error), failFast bool) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			items, err := fn()
-			mu.Lock()
-			if err != nil && failFast {
-				*dst = nil
-			} else {
-				*dst = items
-			}
-			mu.Unlock()
-		}()
+	if keyID == "" {
+		return nil, badRequest("尚未添加任何 " + providerID + " 账号")
 	}
-	fetch(&regions, client.ListRegions, true)
-	fetch(&plans, client.ListPlans, true)
-	fetch(&os, client.ListOS, true)
-	fetch(&sshKeys, client.ListSSHKeys, false) // 容错：失败为空
-	fetch(&startupScripts, client.ListStartupScripts, false)
-	wg.Wait()
-	mu.Lock()
-	regionsErr := regions == nil
-	plansErr := plans == nil
-	osErr := os == nil
-	mu.Unlock()
-	if regionsErr || plansErr || osErr {
-		return nil, badRequest("拉取下拉选项失败（地区/套餐/镜像），请稍后重试")
+	module, token, err := s.moduleFor(keyID)
+	if err != nil {
+		return nil, err
 	}
-
+	opts, err := module.Options(context.Background(), token)
+	if err != nil {
+		return nil, badRequest("拉取下拉选项失败，请稍后重试：" + err.Error())
+	}
 	out := &store.Options{
-		Regions:        make([]store.RegionOption, 0, len(regions)),
-		Plans:          make([]store.PlanOption, 0, len(plans)),
-		OS:             make([]store.OSOption, 0, len(os)),
-		SSHKeys:        make([]store.SSHKeyOption, 0, len(sshKeys)),
-		StartupScripts: make([]store.StartupScriptOption, 0, len(startupScripts)),
+		Regions:        make([]store.RegionOption, 0, len(opts.Regions)),
+		Plans:          make([]store.PlanOption, 0, len(opts.Plans)),
+		OS:             make([]store.OSOption, 0, len(opts.OS)),
+		SSHKeys:        make([]store.SSHKeyOption, 0, len(opts.SSHKeys)),
+		StartupScripts: make([]store.StartupScriptOption, 0, len(opts.StartupScripts)),
 	}
-	for _, r := range regions {
-		out.Regions = append(out.Regions, store.RegionOption{
-			ID: str(r["id"]), City: str(r["city"]), Country: str(r["country"]), Continent: str(r["continent"]),
-		})
+	for _, r := range opts.Regions {
+		out.Regions = append(out.Regions, store.RegionOption{ID: r.ID, City: r.City, Country: r.Country, Continent: r.Continent})
 	}
-	for _, p := range plans {
-		locs := []string{}
-		if l, ok := p["locations"].([]any); ok {
-			for _, item := range l {
-				if ls, ok := item.(string); ok {
-					locs = append(locs, ls)
-				}
-			}
-		}
-		price := num(p["monthly_cost"])
-		if price == 0 {
-			price = num(p["price"])
-		}
+	for _, p := range opts.Plans {
 		out.Plans = append(out.Plans, store.PlanOption{
-			ID: str(p["id"]), Type: str(p["type"]), Vcpu: int(num(p["vcpu_count"])),
-			Ram: int(num(p["ram"])), Disk: int(num(p["disk"])), Bandwidth: int(num(p["bandwidth"])),
-			Price: price, Locations: locs,
+			ID: p.ID, Type: p.Type, Vcpu: p.Vcpu, Ram: p.Ram, Disk: p.Disk,
+			Bandwidth: p.Bandwidth, Price: p.Price, Locations: p.Locations,
 		})
 	}
-	for _, o := range os {
-		out.OS = append(out.OS, store.OSOption{
-			ID: fmt.Sprintf("%d", numOr(o["id"])), Name: str(o["name"]), Family: str(o["family"]), Arch: str(o["arch"]),
-		})
+	for _, o := range opts.OS {
+		out.OS = append(out.OS, store.OSOption{ID: o.ID, Name: o.Name, Family: o.Family, Arch: o.Arch})
 	}
-	for _, k := range sshKeys {
-		out.SSHKeys = append(out.SSHKeys, store.SSHKeyOption{ID: str(k["id"]), Name: str(k["name"])})
+	for _, k := range opts.SSHKeys {
+		out.SSHKeys = append(out.SSHKeys, store.SSHKeyOption{ID: k.ID, Name: k.Name})
 	}
-	for _, st := range startupScripts {
-		out.StartupScripts = append(out.StartupScripts, store.StartupScriptOption{ID: str(st["id"]), Name: str(st["name"])})
+	for _, st := range opts.StartupScripts {
+		out.StartupScripts = append(out.StartupScripts, store.StartupScriptOption{ID: st.ID, Name: st.Name})
 	}
-	s.store.SetOptions(out)
+	s.store.SetOptions(providerID, out)
 	return out, nil
 }
 
@@ -401,7 +358,11 @@ func (s *Server) monthlyBurn(keyID string) float64 {
 	if cache == nil {
 		return 0
 	}
-	opts, err := s.loadOptions(false)
+	k, err := s.store.GetKey(keyID)
+	if err != nil {
+		return 0
+	}
+	opts, err := s.loadOptions(k.Provider, false)
 	if err != nil || opts == nil {
 		return 0
 	}
@@ -440,6 +401,9 @@ func (s *Server) Router() http.Handler {
 	mux.HandleFunc("POST /api/auth/logout", s.authPublic(s.handleLogout))
 	mux.HandleFunc("GET /api/auth/me", s.auth("", s.handleMe))
 	mux.HandleFunc("PUT /api/auth/password", s.auth("", s.handlePassword))
+
+	// ---- 云厂商模块 ----
+	mux.HandleFunc("GET /api/providers", s.auth("", s.handleProviders))
 
 	// ---- 账号（API Key）----
 	mux.HandleFunc("GET /api/account/tokens", s.auth("", s.handleListKeys))
@@ -493,8 +457,6 @@ func (s *Server) Router() http.Handler {
 	mux.HandleFunc("PUT /api/cf", s.auth("", s.handlePutCF))
 	mux.HandleFunc("GET /api/cf/zones", s.auth("", s.handleCFZones))
 
-	// ---- 账号组 ----
-
 	// ---- 事件 / 用户 / 权限组 ----
 	mux.HandleFunc("GET /api/events", s.auth("view", s.handleEvents))
 	mux.HandleFunc("GET /api/users", s.auth("admin", s.handleListUsers))
@@ -505,6 +467,17 @@ func (s *Server) Router() http.Handler {
 
 	mux.HandleFunc("/", s.handleStatic)
 	return mux
+}
+
+// handleProviders 返回已注册的云厂商模块元数据（前端据此渲染表单/按钮）。
+func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
+	out := make([]map[string]any, 0, len(s.providers.List()))
+	for _, m := range s.providers.List() {
+		out = append(out, map[string]any{
+			"id": m.ID(), "name": m.Name(), "capabilities": m.Capabilities(),
+		})
+	}
+	writeJSON(w, 200, out)
 }
 
 // ---------- 认证 handlers ----------
@@ -570,7 +543,7 @@ func (s *Server) handleListKeys(w http.ResponseWriter, r *http.Request) {
 	out := make([]map[string]any, 0, len(keys))
 	for _, k := range keys {
 		out = append(out, map[string]any{
-			"id": k.ID, "ownerId": k.OwnerID, "label": k.Label,
+			"id": k.ID, "ownerId": k.OwnerID, "label": k.Label, "provider": k.Provider,
 			"tail": k.Tail, "createdAt": k.CreatedAt,
 			"promoExpireAt": k.PromoExpireAt,
 			"promoTotal":    k.PromoTotal, "promoSpent": k.PromoSpent,
@@ -598,6 +571,14 @@ func (s *Server) handleAddKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := userFromCtx(r.Context())
+	providerID := str(body["provider"])
+	if providerID == "" {
+		providerID = provider.DefaultID
+	}
+	if s.providers.MustGet(providerID) == nil {
+		fail(w, 400, "未知的云厂商："+providerID)
+		return
+	}
 	var promoExpireAt int64
 	if v, ok := body["promoExpireAt"]; ok {
 		switch n := v.(type) {
@@ -620,7 +601,7 @@ func (s *Server) handleAddKey(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	k, err := s.store.AddKey(userIDOf(user), str(body["label"]), str(body["apiKey"]), promoExpireAt, promoTotal)
+	k, err := s.store.AddKey(userIDOf(user), providerID, str(body["label"]), str(body["apiKey"]), promoExpireAt, promoTotal)
 	if err != nil {
 		failErr(w, err)
 		return
@@ -690,6 +671,7 @@ func (s *Server) handleAccountHealth(w http.ResponseWriter, r *http.Request) {
 			st := s.monitor.AccountStatus(k.ID)
 			st["label"] = k.Label
 			st["tail"] = k.Tail
+			st["provider"] = k.Provider
 			mu.Lock()
 			out = append(out, st)
 			mu.Unlock()
@@ -718,6 +700,7 @@ func (s *Server) handleCheckKey(w http.ResponseWriter, r *http.Request) {
 		if k.ID == keyID {
 			st["label"] = k.Label
 			st["tail"] = k.Tail
+			st["provider"] = k.Provider
 			break
 		}
 	}
@@ -725,8 +708,9 @@ func (s *Server) handleCheckKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOptions(w http.ResponseWriter, r *http.Request) {
+	providerID := r.URL.Query().Get("provider")
 	force := r.URL.Query().Get("force") == "1"
-	opts, err := s.loadOptions(force)
+	opts, err := s.loadOptions(providerID, force)
 	if err != nil {
 		failErr(w, err)
 		return
@@ -735,7 +719,8 @@ func (s *Server) handleOptions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOptionsRefresh(w http.ResponseWriter, r *http.Request) {
-	opts, err := s.loadOptions(true)
+	providerID := r.URL.Query().Get("provider")
+	opts, err := s.loadOptions(providerID, true)
 	if err != nil {
 		failErr(w, err)
 		return
@@ -754,7 +739,11 @@ func (s *Server) handleListInstances(w http.ResponseWriter, r *http.Request) {
 		if c == nil {
 			continue
 		}
-		for _, inst := range c.Instances {
+		for i := range c.Instances {
+			inst := c.Instances[i]
+			if inst.Provider == "" {
+				inst.Provider = k.Provider
+			}
 			public := s.publicInstanceForList(&inst, k.ID, k.Label, s.cfg.SSHPort)
 			public["stale"] = c.Stale
 			public["cachedAt"] = c.FetchedAt
@@ -784,23 +773,25 @@ func (s *Server) handleRefreshInstances(w http.ResponseWriter, r *http.Request) 
 		keys = filtered
 	}
 	type result struct {
-		KeyID  string `json:"keyId"`
-		Label  string `json:"label"`
-		OK     bool   `json:"ok"`
-		Count  int    `json:"count,omitempty"`
-		Error  string `json:"error,omitempty"`
-		Cached bool   `json:"cached,omitempty"`
+		KeyID    string `json:"keyId"`
+		Provider string `json:"provider"`
+		Label    string `json:"label"`
+		OK       bool   `json:"ok"`
+		Count    int    `json:"count,omitempty"`
+		Error    string `json:"error,omitempty"`
+		Cached   bool   `json:"cached,omitempty"`
 	}
 	results := make([]result, 0, len(keys))
 	type fetch struct {
-		keyID  string
-		label  string
-		raw    []map[string]any
-		err    error
-		cached bool
+		keyID      string
+		providerID string
+		label      string
+		instances  []provider.Instance
+		err        error
+		cached     bool
 	}
-	// 并行拉取各账号实例（限并发 5，避免瞬间打满 Vultr API 限流），
-	// 全部完成后 SetCaches 一次落盘（原来逐个 SetCache = N 次全量写盘）
+	// 并行拉取各账号实例（限并发 5，避免瞬间打满厂商 API 限流），
+	// 全部完成后 SetCaches 一次落盘。
 	fetched := make([]fetch, len(keys))
 	sem := make(chan struct{}, 5)
 	var wg sync.WaitGroup
@@ -810,16 +801,30 @@ func (s *Server) handleRefreshInstances(w http.ResponseWriter, r *http.Request) 
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			raw, err := s.newClient(k.ID).ListInstances()
-			fetched[i] = fetch{keyID: k.ID, label: k.Label, raw: raw, err: err,
+			res := fetch{keyID: k.ID, providerID: k.Provider, label: k.Label,
 				cached: s.store.GetCache(k.ID) != nil}
+			m, token, err := s.moduleFor(k.ID)
+			if err != nil {
+				res.err = err
+			} else {
+				insts, err := m.ListInstances(context.Background(), token)
+				if err != nil {
+					res.err = err
+				} else {
+					if hook, ok := m.(provider.RefreshHook); ok {
+						insts = hook.AfterRefresh(context.Background(), token, insts)
+					}
+					res.instances = insts
+				}
+			}
+			fetched[i] = res
 		}(i, k)
 	}
 	wg.Wait()
 
 	caches := map[string][]store.Instance{}
 	for i, k := range keys {
-		rs := result{KeyID: k.ID, Label: k.Label}
+		rs := result{KeyID: k.ID, Provider: k.Provider, Label: k.Label}
 		if fetched[i].err != nil {
 			rs.OK = false
 			rs.Error = fetched[i].err.Error()
@@ -829,26 +834,9 @@ func (s *Server) handleRefreshInstances(w http.ResponseWriter, r *http.Request) 
 				rs.Cached = true
 			}
 		} else {
-			list := make([]store.Instance, 0, len(fetched[i].raw))
-			// 自动为没有防火墙组的实例挂「允许全部」防火墙
-			fwClient := s.newClient(k.ID)
-			fwGroupID, _ := fwClient.EnsureAllowAllFirewall()
-			for _, m := range fetched[i].raw {
-				inst := vultr.NormalizeMap(m)
-				inst.DefaultPassword = "" // 缓存里绝不落明文密码
-				// 实例没有防火墙组 → 自动开放全部端口（尽力而为，失败不阻塞刷新）
-				if inst.FirewallGroupID == "" && fwGroupID != "" {
-					_ = fwClient.PatchInstance(inst.ID, map[string]any{"firewall_group_id": fwGroupID})
-					inst.FirewallGroupID = fwGroupID
-				}
-				list = append(list, store.Instance{
-					ID: inst.ID, Label: inst.Label, Hostname: inst.Hostname,
-					Status: inst.Status, PowerStatus: inst.PowerStatus, ServerStatus: inst.ServerStatus,
-					Region: inst.Region, Plan: inst.Plan, OS: inst.OS, OsID: inst.OsID,
-					MainIP: inst.MainIP, V4: inst.V4, V6: inst.V6, Tags: inst.Tags,
-					DateCreated: inst.DateCreated, Features: inst.Features,
-					FirewallGroupID: inst.FirewallGroupID,
-				})
+			list := make([]store.Instance, 0, len(fetched[i].instances))
+			for _, inst := range fetched[i].instances {
+				list = append(list, convert.StoreInstance(inst, k.Provider, k.ID, k.Label, s.cfg.SSHPort, false))
 			}
 			caches[k.ID] = list
 			rs.OK = true
@@ -864,19 +852,23 @@ func (s *Server) handleRefreshInstances(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleInstanceStatus(w http.ResponseWriter, r *http.Request) {
 	user := userFromCtx(r.Context())
-	keyID, inst, err := s.resolveInstance(user, r.PathValue("id"))
+	keyID, providerID, inst, err := s.resolveInstance(user, r.PathValue("id"))
 	if err != nil {
 		failErr(w, err)
 		return
 	}
-	raw, err := s.newClient(keyID).GetInstance(inst.ID)
+	module, token, err := s.moduleFor(keyID)
 	if err != nil {
 		failErr(w, err)
 		return
 	}
-	fresh := vultr.NormalizeMap(raw)
+	fresh, err := module.GetInstance(context.Background(), token, inst.ID)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	ik := store.InstanceKey(providerID, inst.ID)
 	s.store.UpdateCachedInstance(keyID, inst.ID, func(x *store.Instance) {
-		x.DefaultPassword = ""
 		x.Status = fresh.Status
 		x.PowerStatus = fresh.PowerStatus
 		x.MainIP = fresh.MainIP
@@ -884,14 +876,22 @@ func (s *Server) handleInstanceStatus(w http.ResponseWriter, r *http.Request) {
 		x.V6 = fresh.V6
 		x.ServerStatus = fresh.ServerStatus
 	})
-	public := vultr.PublicInstance(fresh, keyID, "", s.cfg.SSHPort, s.store.GetPassword(inst.ID) != "")
+	public := convert.PublicInstance(func() *store.Instance {
+		si := convert.StoreInstance(fresh, providerID, keyID, "", s.cfg.SSHPort, s.store.GetPassword(ik) != "")
+		return &si
+	}(), keyID, "", s.cfg.SSHPort)
 	writeJSON(w, 200, public)
 }
 
 func (s *Server) handlePower(action, label string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		user := userFromCtx(r.Context())
-		keyID, inst, err := s.resolveInstance(user, r.PathValue("id"))
+		keyID, _, inst, err := s.resolveInstance(user, r.PathValue("id"))
+		if err != nil {
+			failErr(w, err)
+			return
+		}
+		module, token, err := s.moduleFor(keyID)
 		if err != nil {
 			failErr(w, err)
 			return
@@ -899,11 +899,11 @@ func (s *Server) handlePower(action, label string) http.HandlerFunc {
 		var opErr error
 		switch action {
 		case "start":
-			opErr = s.newClient(keyID).Start(inst.ID)
+			opErr = module.Start(context.Background(), token, inst.ID)
 		case "halt":
-			opErr = s.newClient(keyID).Halt(inst.ID)
+			opErr = module.Halt(context.Background(), token, inst.ID)
 		case "reboot":
-			opErr = s.newClient(keyID).Reboot(inst.ID)
+			opErr = module.Reboot(context.Background(), token, inst.ID)
 		}
 		if opErr != nil {
 			failErr(w, opErr)
@@ -925,29 +925,43 @@ func fmtMessage(label, id string) string {
 
 func (s *Server) handleDeleteInstance(w http.ResponseWriter, r *http.Request) {
 	user := userFromCtx(r.Context())
-	keyID, inst, err := s.resolveInstance(user, r.PathValue("id"))
+	keyID, providerID, inst, err := s.resolveInstance(user, r.PathValue("id"))
 	if err != nil {
 		failErr(w, err)
 		return
 	}
-	if err := s.newClient(keyID).DeleteInstance(inst.ID); err != nil {
+	module, token, err := s.moduleFor(keyID)
+	if err != nil {
 		failErr(w, err)
 		return
 	}
-	if c := s.store.GetCache(keyID); c != nil {
-		var list []store.Instance
-		for _, x := range c.Instances {
-			if x.ID != inst.ID {
-				list = append(list, x)
-			}
+	// busy 覆盖「云端删除 → 缓存更新」整段：期间实例守护跳过该实例，
+	// 不会把面板自己的删除当成外部删除去自动重建。
+	err = s.tasks.RunBusy(inst.ID, func() error {
+		if err := module.Delete(context.Background(), token, inst.ID); err != nil {
+			return err
 		}
-		s.store.SetCache(keyID, list)
+		if c := s.store.GetCache(keyID); c != nil {
+			var list []store.Instance
+			for _, x := range c.Instances {
+				if x.ID != inst.ID {
+					list = append(list, x)
+				}
+			}
+			s.store.SetCache(keyID, list)
+		}
+		return nil
+	})
+	if err != nil {
+		failErr(w, err)
+		return
 	}
 	// 只有面板删除才真正删除：清掉按实例存的全部配置，避免孤儿数据
-	s.store.SetScript(inst.ID, "")
-	s.store.SetPassword(inst.ID, "")
-	s.store.DeleteDDNS(inst.ID)
-	s.store.DeleteSelfHeal(inst.ID)
+	ik := store.InstanceKey(providerID, inst.ID)
+	s.store.SetScript(ik, "")
+	s.store.SetPassword(ik, "")
+	s.store.DeleteDDNS(ik)
+	s.store.DeleteSelfHeal(ik)
 	writeJSON(w, 200, map[string]any{
 		"ok": true, "message": fmtMessage(inst.Label, inst.ID) + "已删除，计费停止",
 	})
@@ -964,17 +978,19 @@ func ensureShebang(script string) string {
 
 func (s *Server) handleGetScript(w http.ResponseWriter, r *http.Request) {
 	user := userFromCtx(r.Context())
-	keyID, inst, err := s.resolveInstance(user, r.PathValue("id"))
+	keyID, providerID, inst, err := s.resolveInstance(user, r.PathValue("id"))
 	if err != nil {
 		failErr(w, err)
 		return
 	}
-	script := s.store.GetScript(inst.ID)
+	ik := store.InstanceKey(providerID, inst.ID)
+	script := s.store.GetScript(ik)
 	if script == "" {
-		// 本地无记录：回退到 Vultr API 读取已部署的 user_data
-		// （非本面板创建的实例、或创建时未勾选「保存脚本」的场景）
-		if ud, err := s.newClient(keyID).GetUserData(inst.ID); err == nil && ud != "" {
-			script = ud
+		// 本地无记录：回退到云端读取已部署的 user_data（支持的厂商）
+		if module, token, merr := s.moduleFor(keyID); merr == nil {
+			if ud, gerr := module.GetUserData(context.Background(), token, inst.ID); gerr == nil && ud != "" {
+				script = ud
+			}
 		}
 	}
 	writeJSON(w, 200, map[string]string{"script": script})
@@ -982,7 +998,7 @@ func (s *Server) handleGetScript(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePutScript(w http.ResponseWriter, r *http.Request) {
 	user := userFromCtx(r.Context())
-	_, inst, err := s.resolveInstance(user, r.PathValue("id"))
+	_, providerID, inst, err := s.resolveInstance(user, r.PathValue("id"))
 	if err != nil {
 		failErr(w, err)
 		return
@@ -992,18 +1008,18 @@ func (s *Server) handlePutScript(w http.ResponseWriter, r *http.Request) {
 		failErr(w, err)
 		return
 	}
-	s.store.SetScript(inst.ID, ensureShebang(str(body["script"])))
+	s.store.SetScript(store.InstanceKey(providerID, inst.ID), ensureShebang(str(body["script"])))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleGetPassword(w http.ResponseWriter, r *http.Request) {
 	user := userFromCtx(r.Context())
-	_, inst, err := s.resolveInstance(user, r.PathValue("id"))
+	_, providerID, inst, err := s.resolveInstance(user, r.PathValue("id"))
 	if err != nil {
 		failErr(w, err)
 		return
 	}
-	password := s.store.GetPassword(inst.ID)
+	password := s.store.GetPassword(store.InstanceKey(providerID, inst.ID))
 	note := ""
 	if password == "" {
 		note = "未保存初始密码（该实例可能不是通过本面板创建的）"
@@ -1021,92 +1037,66 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	keyID := str(body["keyId"])
-	found := false
+	var account *store.Key
 	for _, k := range s.store.ListKeys(userIDOf(user)) {
 		if k.ID == keyID {
-			found = true
+			kk := k
+			account = &kk
 			break
 		}
 	}
-	if !found {
-		fail(w, 400, "请选择有效的 Vultr 账号")
+	if account == nil {
+		fail(w, 400, "请选择有效的云账号")
 		return
 	}
-	if str(body["region"]) == "" || str(body["plan"]) == "" || numOr(body["os_id"]) == 0 {
+	osID := str(body["os"])
+	if osID == "" {
+		osID = strconv.Itoa(numOr(body["os_id"]))
+	}
+	if str(body["region"]) == "" || str(body["plan"]) == "" || osID == "" || osID == "0" {
 		fail(w, 400, "地区 / 套餐 / 系统为必填")
 		return
 	}
 
-	// 默认开放全部端口：自动获取「允许全部」防火墙组并挂到实例上
-	client := s.newClient(keyID)
-	fwGroupID, err := client.EnsureAllowAllFirewall()
-	if err != nil {
-		// 尽力而为：防火墙失败不阻塞创建（Vultr 默认仍只开 22）
-		fwGroupID = ""
-	}
-
-	payload := map[string]any{
-		"region":           str(body["region"]),
-		"plan":             str(body["plan"]),
-		"os_id":            numOr(body["os_id"]),
-		"label":            strOr(body["label"], "vultr-panel"),
-		"activation_email": false,
-	}
-	if fwGroupID != "" {
-		payload["firewall_group_id"] = fwGroupID
-	}
-	if b := str(body["hostname"]); b != "" {
-		payload["hostname"] = b
-	}
-	if pw := str(body["password"]); pw != "" {
-		payload["default_password"] = pw
+	req := provider.CreateRequest{
+		Region:   str(body["region"]),
+		Plan:     str(body["plan"]),
+		OS:       osID,
+		Label:    strOr(body["label"], "panel"),
+		Hostname: str(body["hostname"]),
+		Password: str(body["password"]),
+		Tags:     stringSlice(body["tags"]),
+		Backups:  str(body["backups"]),
+		SSHKeys:  stringSlice(body["sshKeys"]),
 	}
 	if ud := str(body["user_data"]); ud != "" {
-		payload["user_data"] = base64.StdEncoding.EncodeToString([]byte(ensureShebang(ud)))
+		req.Script = ensureShebang(ud)
 	}
-	if tags, ok := body["tags"].([]any); ok && len(tags) > 0 {
-		ts := make([]string, 0, len(tags))
-		for _, item := range tags {
-			if ks, ok := item.(string); ok {
-				ts = append(ts, ks)
-			}
-		}
-		if len(ts) > 0 {
-			payload["tags"] = ts
-		}
-	}
-	// IPv6 默认启用：只有显式传 enable_ipv6=false 才关闭
-	enableIPv6 := true
-	if b, ok := body["enable_ipv6"].(bool); ok && !b {
-		enableIPv6 = false
-	}
-	if enableIPv6 {
-		payload["enable_ipv6"] = true
-	}
-	if b := str(body["backups"]); b == "enabled" {
-		payload["backups"] = "enabled"
+	if b, ok := body["enable_ipv6"].(bool); ok {
+		req.EnableIPv6 = &b
 	}
 	if b, _ := body["ddos_protection"].(bool); b {
-		payload["ddos_protection"] = true
+		req.DDoSProtection = true
 	}
-	if fid := str(body["firewall_group_id"]); fid != "" {
-		payload["firewall_group_id"] = fid
+	req.FirewallGroupID = str(body["firewall_group_id"])
+	req.StartupScriptID = str(body["startup_script_id"])
+	if extras, ok := body["extras"].(map[string]any); ok {
+		req.Extras = extras
 	}
 
 	saveScript := false
 	if b, _ := body["saveScript"].(bool); b {
 		saveScript = true
 	}
-	label := "创建 " + strOr(payload["label"], "vultr-panel")
-	// 幂等：BeginCreate 原子地「查重 → 建任务 → 登记 requestId」，
-	// 并发相同 requestId 的请求只创建一个任务，不重复开真机
-	t, duplicate := s.tasks.BeginCreate(str(body["requestId"]), keyID, label, payload, saveScript)
+	label := "创建 " + req.Label
+	t, duplicate := s.tasks.BeginCreate(str(body["requestId"]), keyID, account.Provider, label, req, saveScript)
 	if duplicate {
 		writeJSON(w, 200, map[string]any{"taskId": t.ID, "duplicate": true})
 		return
 	}
 	writeJSON(w, 202, map[string]any{"taskId": t.ID})
 }
+
 func numOr(v any) int {
 	switch n := v.(type) {
 	case float64:
@@ -1125,11 +1115,25 @@ func strOr(v any, fallback string) string {
 	return fallback
 }
 
+func stringSlice(v any) []string {
+	arr, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, item := range arr {
+		if s, ok := item.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // ---------- 重建 ----------
 
 func (s *Server) handleRebuild(w http.ResponseWriter, r *http.Request) {
 	user := userFromCtx(r.Context())
-	keyID, inst, err := s.resolveInstance(user, r.PathValue("id"))
+	keyID, providerID, inst, err := s.resolveInstance(user, r.PathValue("id"))
 	if err != nil {
 		failErr(w, err)
 		return
@@ -1140,7 +1144,7 @@ func (s *Server) handleRebuild(w http.ResponseWriter, r *http.Request) {
 	} else {
 		label += inst.ID
 	}
-	t := s.tasks.NewRebuildTask(keyID, label, inst.ID, nil)
+	t := s.tasks.NewRebuildTask(keyID, providerID, label, inst.ID, nil)
 	writeJSON(w, 202, map[string]string{"taskId": t.ID})
 }
 
@@ -1162,8 +1166,7 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 // ---------- 自愈 handlers ----------
 
 func (s *Server) handleListSelfHeal(w http.ResponseWriter, r *http.Request) {
-	// label 索引一次扫描所有账号缓存（原来每个自愈配置调 instanceLabel，
-	// 复杂度 O(配置数×账号数×实例数)，配置多时列表接口平方级变慢）
+	// label 索引一次扫描所有账号缓存
 	labelOf := map[string]string{}
 	for _, k := range s.store.ListKeys("") {
 		if c := s.store.GetCache(k.ID); c != nil {
@@ -1175,8 +1178,9 @@ func (s *Server) handleListSelfHeal(w http.ResponseWriter, r *http.Request) {
 	out := make([]map[string]any, 0)
 	for _, c := range s.store.ListSelfHeal() {
 		out = append(out, map[string]any{
-			"instanceId": c.InstanceID, "keyId": c.KeyID, "enabled": c.Enabled,
-			"port": c.Port, "intervalSec": c.IntervalSec, "failThreshold": c.FailThreshold,
+			"instanceId": c.InstanceID, "keyId": c.KeyID, "provider": c.Provider,
+			"enabled": c.Enabled,
+			"port":    c.Port, "intervalSec": c.IntervalSec, "failThreshold": c.FailThreshold,
 			"maxRebuildPerDay": c.MaxRebuildPerDay,
 			"failCount":        c.FailCount, "lastCheckAt": c.LastCheckAt, "lastStatus": c.LastStatus,
 			"lastError": c.LastError, "lastActionAt": c.LastActionAt,
@@ -1189,15 +1193,15 @@ func (s *Server) handleListSelfHeal(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetSelfHeal(w http.ResponseWriter, r *http.Request) {
 	user := userFromCtx(r.Context())
-	keyID, inst, err := s.resolveInstance(user, r.PathValue("id"))
+	keyID, providerID, inst, err := s.resolveInstance(user, r.PathValue("id"))
 	if err != nil {
 		failErr(w, err)
 		return
 	}
-	cfg := s.store.GetSelfHeal(inst.ID)
+	cfg := s.store.GetSelfHeal(store.InstanceKey(providerID, inst.ID))
 	if cfg == nil {
 		cfg = &store.SelfHealConfig{
-			InstanceID: inst.ID, KeyID: keyID, Enabled: false, Port: 22,
+			InstanceID: inst.ID, Provider: providerID, KeyID: keyID, Enabled: false, Port: 22,
 			IntervalSec: 300, FailThreshold: 3, MaxRebuildPerDay: 3,
 			FailCount: 0, LastStatus: "未配置",
 		}
@@ -1208,7 +1212,7 @@ func (s *Server) handleGetSelfHeal(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePutSelfHeal(w http.ResponseWriter, r *http.Request) {
 	user := userFromCtx(r.Context())
-	keyID, inst, err := s.resolveInstance(user, r.PathValue("id"))
+	keyID, providerID, inst, err := s.resolveInstance(user, r.PathValue("id"))
 	if err != nil {
 		failErr(w, err)
 		return
@@ -1225,7 +1229,7 @@ func (s *Server) handlePutSelfHeal(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// 数值钳制（端口/间隔/阈值/每日上限）在 store.mergeSelfHeal 内完成
-	cfg, err := s.store.SetSelfHeal(inst.ID, patch)
+	cfg, err := s.store.SetSelfHeal(store.InstanceKey(providerID, inst.ID), patch)
 	if err != nil {
 		failErr(w, err)
 		return
@@ -1244,28 +1248,28 @@ func boolZh(b bool) string {
 
 func (s *Server) handleDeleteSelfHeal(w http.ResponseWriter, r *http.Request) {
 	user := userFromCtx(r.Context())
-	_, inst, err := s.resolveInstance(user, r.PathValue("id"))
+	_, providerID, inst, err := s.resolveInstance(user, r.PathValue("id"))
 	if err != nil {
 		failErr(w, err)
 		return
 	}
-	s.store.DeleteSelfHeal(inst.ID)
+	s.store.DeleteSelfHeal(store.InstanceKey(providerID, inst.ID))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleCheckSelfHeal(w http.ResponseWriter, r *http.Request) {
 	user := userFromCtx(r.Context())
-	_, inst, err := s.resolveInstance(user, r.PathValue("id"))
+	_, providerID, inst, err := s.resolveInstance(user, r.PathValue("id"))
 	if err != nil {
 		failErr(w, err)
 		return
 	}
-	result, err := s.monitor.CheckInstanceNow(inst.ID)
+	result, err := s.monitor.CheckInstanceNow(providerID, inst.ID)
 	if err != nil {
 		failErr(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"result": result, "config": s.store.GetSelfHeal(inst.ID)})
+	writeJSON(w, 200, map[string]any{"result": result, "config": s.store.GetSelfHeal(store.InstanceKey(providerID, inst.ID))})
 }
 
 // ---------- DDNS handlers ----------
@@ -1273,14 +1277,14 @@ func (s *Server) handleCheckSelfHeal(w http.ResponseWriter, r *http.Request) {
 // handleGetDDNS 返回实例的 DDNS 配置（未配置时给默认空配置，前端直接渲染表单）。
 func (s *Server) handleGetDDNS(w http.ResponseWriter, r *http.Request) {
 	user := userFromCtx(r.Context())
-	_, inst, err := s.resolveInstance(user, r.PathValue("id"))
+	_, providerID, inst, err := s.resolveInstance(user, r.PathValue("id"))
 	if err != nil {
 		failErr(w, err)
 		return
 	}
-	cfg := s.store.GetDDNS(inst.ID)
+	cfg := s.store.GetDDNS(store.InstanceKey(providerID, inst.ID))
 	if cfg == nil {
-		cfg = &store.DDNSConfig{InstanceID: inst.ID, TTL: 300}
+		cfg = &store.DDNSConfig{InstanceID: inst.ID, Provider: providerID, TTL: 300}
 	}
 	writeJSON(w, 200, cfg)
 }
@@ -1288,7 +1292,7 @@ func (s *Server) handleGetDDNS(w http.ResponseWriter, r *http.Request) {
 // handlePutDDNS 保存 DDNS 配置（Cloudflare Zone ID + 主机名）。
 func (s *Server) handlePutDDNS(w http.ResponseWriter, r *http.Request) {
 	user := userFromCtx(r.Context())
-	_, inst, err := s.resolveInstance(user, r.PathValue("id"))
+	_, providerID, inst, err := s.resolveInstance(user, r.PathValue("id"))
 	if err != nil {
 		failErr(w, err)
 		return
@@ -1323,7 +1327,7 @@ func (s *Server) handlePutDDNS(w http.ResponseWriter, r *http.Request) {
 	if v, ok := body["proxied"].(bool); ok {
 		patch["proxied"] = v
 	}
-	cfg, err := s.store.SetDDNS(inst.ID, patch)
+	cfg, err := s.store.SetDDNS(store.InstanceKey(providerID, inst.ID), patch)
 	if err != nil {
 		failErr(w, err)
 		return
@@ -1336,25 +1340,25 @@ func (s *Server) handlePutDDNS(w http.ResponseWriter, r *http.Request) {
 // handleDeleteDDNS 删除 DDNS 配置（DNS 记录本身保留在 Cloudflare）。
 func (s *Server) handleDeleteDDNS(w http.ResponseWriter, r *http.Request) {
 	user := userFromCtx(r.Context())
-	_, inst, err := s.resolveInstance(user, r.PathValue("id"))
+	_, providerID, inst, err := s.resolveInstance(user, r.PathValue("id"))
 	if err != nil {
 		failErr(w, err)
 		return
 	}
-	s.store.DeleteDDNS(inst.ID)
+	s.store.DeleteDDNS(store.InstanceKey(providerID, inst.ID))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 // handleSyncDDNS 手动立即同步一次（调试 / 换 IP 后不想等周期时用）。
 func (s *Server) handleSyncDDNS(w http.ResponseWriter, r *http.Request) {
 	user := userFromCtx(r.Context())
-	_, inst, err := s.resolveInstance(user, r.PathValue("id"))
+	_, providerID, inst, err := s.resolveInstance(user, r.PathValue("id"))
 	if err != nil {
 		failErr(w, err)
 		return
 	}
-	s.monitor.SyncDDNSFor(inst.ID)
-	cfg := s.store.GetDDNS(inst.ID)
+	s.monitor.SyncDDNSFor(providerID, inst.ID)
+	cfg := s.store.GetDDNS(store.InstanceKey(providerID, inst.ID))
 	writeJSON(w, 200, cfg)
 }
 

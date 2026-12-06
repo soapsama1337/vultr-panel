@@ -15,15 +15,19 @@ import (
 	"vultr-panel/internal/store"
 )
 
-// harness 是测试脚手架：mock Vultr + 面板服务（真实 HTTP，全走本地回环）。
+// harness 是测试脚手架：mock 云厂商 + 面板服务（真实 HTTP，全走本地回环）。
 type harness struct {
-	t        *testing.T
-	base     string // 面板地址
-	mockBase string // mock Vultr 地址（含 /v2）
-	cookie   string
-	store    *store.Store
-	httpSrv  *http.Server
-	mock     *MockVultr
+	t            *testing.T
+	base         string // 面板地址
+	mockBase     string // mock Vultr 地址（含 /v2）
+	linodeAPI    string // mock Linode 地址（含 /v4）
+	doAPI        string // mock DigitalOcean 地址（含 /v2）
+	cookie       string
+	store        *store.Store
+	httpSrv      *http.Server
+	mock         *MockVultr
+	linode       *MockLinode
+	digitalOcean *MockDigitalOcean
 }
 
 func newHarness(t *testing.T) *harness {
@@ -31,6 +35,12 @@ func newHarness(t *testing.T) *harness {
 	mock := NewMockVultr()
 	mockBase := mock.Start()
 	t.Cleanup(mock.Close)
+	linodeMock := NewMockLinode()
+	linodeBase := linodeMock.Start()
+	t.Cleanup(linodeMock.Close)
+	doMock := NewMockDigitalOcean()
+	doBase := doMock.Start()
+	t.Cleanup(doMock.Close)
 
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	secretPath := filepath.Join(t.TempDir(), "state.key")
@@ -41,7 +51,8 @@ func newHarness(t *testing.T) *harness {
 
 	srv, err := server.New(server.Config{
 		Bind: "127.0.0.1", Port: 0, StatePath: statePath, SecretPath: secretPath,
-		SSHPort: 22, APIBase: mockBase, MonitorTickMs: 1500,
+		SSHPort: 22, MonitorTickMs: 1500,
+		ProviderAPIBase: map[string]string{"vultr": mockBase, "linode": linodeBase, "digitalocean": doBase},
 		// 全局探测接口指向 mock 的 /probe（与 PANEL_SELF_HEAL_PROBE 等价）：
 		// 203.0.113.x 一律判定被墙，让自愈测试不依赖沙箱里的 TCP 直连结果
 		SelfHealProbe: mockBase + "/probe?ip={ip}&port={port}",
@@ -59,7 +70,8 @@ func newHarness(t *testing.T) *harness {
 	httpSrv := &http.Server{Handler: srv.Router()}
 	go httpSrv.Serve(ln)
 	h := &harness{
-		t: t, mockBase: mockBase, store: st, httpSrv: httpSrv, mock: mock,
+		t: t, mockBase: mockBase, linodeAPI: linodeBase, doAPI: doBase,
+		store: st, httpSrv: httpSrv, mock: mock, linode: linodeMock, digitalOcean: doMock,
 		base: "http://" + ln.Addr().String(),
 	}
 	t.Cleanup(func() { httpSrv.Close() })

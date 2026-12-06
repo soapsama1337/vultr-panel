@@ -2,9 +2,11 @@
 //
 // 关键判定（改代码前必须知道）：
 //   - 只有 DELETE 才停计费，所以「换 IP」= 删机重建，必须有每日上限防止费用失控
-//   - 账号可用额度 = -balance - pending_charges，balance 为负数是信用额度不是欠费
+//   - 账号可用额度由厂商模块归一化成 Available（负数 = 额度不足）
 //   - 探测接口自身不可达（网络层失败）返回 error，不计入失败次数，避免误判导致误删机
 //   - 触发重建后 15 分钟冷却期，期间不再探测该机
+//
+// 本包不出现任何厂商专有 API：所有云操作都通过 provider.Module。
 package monitor
 
 import (
@@ -19,9 +21,10 @@ import (
 	"time"
 
 	"vultr-panel/internal/cf"
+	"vultr-panel/internal/convert"
 	"vultr-panel/internal/probe"
+	"vultr-panel/internal/provider"
 	"vultr-panel/internal/store"
-	"vultr-panel/internal/vultr"
 )
 
 const (
@@ -30,58 +33,22 @@ const (
 
 func today() string { return time.Now().UTC().Format("2006-01-02") }
 
-// Vultr 的 balance 为负数表示有信用额度（赠送金/预存款）。
-func AvailableCredit(account map[string]any) float64 {
-	return -numField(account, "balance") - numField(account, "pending_charges")
-}
-
-func numField(m map[string]any, key string) float64 {
-	switch n := m[key].(type) {
-	case float64:
-		return n
-	case string:
-		var f float64
-		fmt.Sscanf(n, "%f", &f)
-		return f
-	}
-	return 0
-}
-
-func strField(m map[string]any, key string) string {
-	if s, ok := m[key].(string); ok {
-		return s
-	}
-	return ""
-}
-
-func strSliceField(m map[string]any, key string) []string {
-	if s, ok := m[key].([]any); ok {
-		out := make([]string, 0, len(s))
-		for _, item := range s {
-			if ks, ok := item.(string); ok {
-				out = append(out, ks)
-			}
-		}
-		return out
-	}
-	return []string{}
-}
-
 // Deps 是监测所需的依赖注入。
 type Deps struct {
-	Store             *store.Store
-	NewClient         func(keyID string) *vultr.Client
-	GetInstance       func(keyID, instanceID string) *vultr.Instance
-	ListInstancesLive func(keyID string) ([]vultr.Instance, error)
+	Store *store.Store
+	// Module 返回账号对应的厂商模块与明文 token。
+	Module            func(keyID string) (provider.Module, string, error)
+	GetInstance       func(keyID, instanceID string) *provider.Instance
+	ListInstancesLive func(keyID string) ([]provider.Instance, error)
 	RebuildInstance   func(keyID, instanceID, reason string) string
 	// RecreateInstance 用保存的配置重建被外部删除的实例（返回新实例 ID）。
 	RecreateInstance func(keyID, instanceID, reason string) string
-	// SelfHealProbe 是全局探测接口（PANEL_SELF_HEAL_PROBE），空 = probe.DefaultBlockCheckAPI。
+	// SelfHealProbe 是全局探测接口（PANEL_SELF_HEAL_PROBE），空 = TCP 直连。
 	SelfHealProbe string
 	// MonthlyBurn 返回账号当前实例的预估月费（赠金消耗自估用）；nil = 不折算。
 	MonthlyBurn func(keyID string) float64
-	// APIBase 是 Vultr API 地址（替代 Token 客户端用，与面板配置一致）。
-	APIBase string
+	// IsBusy 报告实例是否正被面板的重建/恢复任务处理；nil = 不检查。
+	IsBusy func(instanceID string) bool
 }
 
 // recreatingInProgressTTL 重建中标记的存活期：创建 + 就绪等待最长约 12 分钟，
@@ -141,17 +108,18 @@ func (m *Monitor) CheckOne(cfg *store.SelfHealConfig, force bool) map[string]any
 	if keyID == "" {
 		return nil
 	}
+	ik := store.InstanceKey(cfg.Provider, cfg.InstanceID)
 
 	inst := m.deps.GetInstance(keyID, cfg.InstanceID)
 	if inst == nil {
-		m.deps.Store.PatchSelfHeal(cfg.InstanceID, map[string]any{
+		m.deps.Store.PatchSelfHeal(ik, map[string]any{
 			"lastCheckAt": float64(now), "lastStatus": "实例不存在",
 			"lastError": "实例已被删除或不在该账号下",
 		}, false)
 		return map[string]any{"status": "missing"}
 	}
 	if inst.PowerStatus != "running" || inst.V4 == "" {
-		m.deps.Store.PatchSelfHeal(cfg.InstanceID, map[string]any{
+		m.deps.Store.PatchSelfHeal(ik, map[string]any{
 			"lastCheckAt": float64(now), "lastStatus": "跳过", "failCount": float64(0),
 			"lastError": "实例未运行或无公网 IPv4，不判定被墙",
 		}, false)
@@ -161,14 +129,14 @@ func (m *Monitor) CheckOne(cfg *store.SelfHealConfig, force bool) map[string]any
 	ok, probeErr := m.probe(cfg, inst.V4)
 	if probeErr != nil {
 		// 探测接口自身不可达（网络层失败）：不计入失败次数，避免误判导致误删机
-		m.deps.Store.PatchSelfHeal(cfg.InstanceID, map[string]any{
+		m.deps.Store.PatchSelfHeal(ik, map[string]any{
 			"lastCheckAt": float64(now), "lastStatus": "检测出错", "lastError": probeErr.Error(),
 		}, false)
 		return map[string]any{"status": "error", "error": probeErr.Error()}
 	}
 
 	if ok {
-		m.deps.Store.PatchSelfHeal(cfg.InstanceID, map[string]any{
+		m.deps.Store.PatchSelfHeal(ik, map[string]any{
 			"lastCheckAt": float64(now), "lastStatus": "连通",
 			"failCount": float64(0), "lastError": "",
 		}, false)
@@ -177,7 +145,7 @@ func (m *Monitor) CheckOne(cfg *store.SelfHealConfig, force bool) map[string]any
 
 	failCount := cfg.FailCount + 1
 	if failCount < cfg.FailThreshold {
-		m.deps.Store.PatchSelfHeal(cfg.InstanceID, map[string]any{
+		m.deps.Store.PatchSelfHeal(ik, map[string]any{
 			"lastCheckAt": float64(now), "lastStatus": "疑似被墙",
 			"failCount": float64(failCount),
 			"lastError": fmt.Sprintf("连续 %d/%d 次探测失败", failCount, cfg.FailThreshold),
@@ -192,7 +160,7 @@ func (m *Monitor) CheckOne(cfg *store.SelfHealConfig, force bool) map[string]any
 		used = cfg.RebuildsToday
 	}
 	if used >= cfg.MaxRebuildPerDay {
-		m.deps.Store.PatchSelfHeal(cfg.InstanceID, map[string]any{
+		m.deps.Store.PatchSelfHeal(ik, map[string]any{
 			"lastCheckAt": float64(now), "failCount": float64(failCount),
 			"lastStatus": "已达每日重建上限",
 			"lastError":  fmt.Sprintf("今日已重建 %d 次，上限 %d，停止自动换 IP 以免费用失控", used, cfg.MaxRebuildPerDay),
@@ -202,7 +170,7 @@ func (m *Monitor) CheckOne(cfg *store.SelfHealConfig, force bool) map[string]any
 		return map[string]any{"status": "capped"}
 	}
 
-	m.deps.Store.PatchSelfHeal(cfg.InstanceID, map[string]any{
+	m.deps.Store.PatchSelfHeal(ik, map[string]any{
 		"lastCheckAt": float64(now), "failCount": float64(0),
 		"lastStatus": "重建换 IP 中", "lastActionAt": float64(now),
 		"rebuildDay": day, "rebuildsToday": float64(used + 1),
@@ -217,8 +185,6 @@ func (m *Monitor) CheckOne(cfg *store.SelfHealConfig, force bool) map[string]any
 func labelOf(instanceID string) string { return instanceID }
 
 // selfHealTick 遍历所有启用的自愈配置，运行时状态批量落盘。
-// 各实例的探测相互独立（CheckOne 只碰自己的 SelfHealConfig），用有界并发
-// 并行探测：串行时一轮 tick = N × (API 调用 + 探测)，实例多时一轮要几十秒。
 func (m *Monitor) selfHealTick() {
 	cfgs := make([]*store.SelfHealConfig, 0)
 	for _, cfg := range m.deps.Store.ListSelfHeal() {
@@ -244,58 +210,50 @@ func (m *Monitor) selfHealTick() {
 
 // ---------- 账号状态 ----------
 
-// AccountStatus 检测单账号：凭证有效性 / 可用额度 / 开机权限。
-// promoValidDays Vultr 赠金典型有效期（发放 + 30 天）。
-// 仅作 expire_date 字段缺失时的回退；真实 API 的 billing history 条目自带 expire_date。
+// promoValidDays 赠金典型有效期（发放 + 30 天），仅作 expire_date 缺失时的回退。
 const promoValidDays = 30
 
-// derivePromo 从 billing history 推算赠金到期与总额（返回 0 = 推不出）。
-// 真实 API 的 billing history 条目带 expire_date（官方文档未列该字段，实测返回）：
-// 优先取最早 expire_date（credit/payment 发放条目，invoice 没有该字段）；
-// 条目没有 expire_date 时回退：最早发放条目日期 + promoValidDays；
-// 再回退最早实例创建时间 + promoValidDays（注册时间的下界）。
-// 发放金额（amount 负数 = 入账）取最早发放条目的绝对值。
-// 返回 (到期ms, 发放金额, 来源标签)。
+// derivePromo 从账单历史推算赠金到期与总额（返回 0 = 推不出）。
 func (m *Monitor) derivePromo(keyID string) (int64, float64, string) {
-	if hist, err := m.deps.NewClient(keyID).ListBillingHistory(); err == nil {
-		var grantEarliest, expireEarliest time.Time
-		grantFound, expireFound := false, false
-		var grantAmount float64
-		for _, e := range hist {
-			// credit / payment 都是充值/赠金发放；invoice 是账单，无到期概念
-			t := strField(e, "type")
-			if t != "credit" && t != "payment" {
-				continue
-			}
-			// 精确路径：条目自带 expire_date（格式 "2006-01-02" 或 RFC3339）
-			if exp := strField(e, "expire_date"); exp != "" {
-				var ts time.Time
-				if t1, err := time.Parse("2006-01-02", exp); err == nil {
-					ts = t1
-				} else if t2, err := time.Parse(time.RFC3339, exp); err == nil {
-					ts = t2
-				} else {
+	module, token, err := m.deps.Module(keyID)
+	if err == nil {
+		if hist, herr := module.BillingHistory(context.Background(), token); herr == nil {
+			var grantEarliest, expireEarliest time.Time
+			grantFound, expireFound := false, false
+			var grantAmount float64
+			for _, e := range hist {
+				// credit / payment 都是充值/赠金发放；invoice 是账单，无到期概念
+				if e.Type != "credit" && e.Type != "payment" {
 					continue
 				}
-				if !expireFound || ts.Before(expireEarliest) {
-					expireEarliest, expireFound = ts, true
-					grantAmount = math.Abs(numField(e, "amount"))
+				if exp := e.ExpireDate; exp != "" {
+					var ts time.Time
+					if t1, err := time.Parse("2006-01-02", exp); err == nil {
+						ts = t1
+					} else if t2, err := time.Parse(time.RFC3339, exp); err == nil {
+						ts = t2
+					} else {
+						continue
+					}
+					if !expireFound || ts.Before(expireEarliest) {
+						expireEarliest, expireFound = ts, true
+						grantAmount = math.Abs(e.Amount)
+					}
+					continue
 				}
-				continue
-			}
-			// 回退：发放日期
-			if ts, err := time.Parse(time.RFC3339, strField(e, "date")); err == nil {
-				if !grantFound || ts.Before(grantEarliest) {
-					grantEarliest, grantFound = ts, true
-					grantAmount = math.Abs(numField(e, "amount"))
+				if ts, err := time.Parse(time.RFC3339, e.Date); err == nil {
+					if !grantFound || ts.Before(grantEarliest) {
+						grantEarliest, grantFound = ts, true
+						grantAmount = math.Abs(e.Amount)
+					}
 				}
 			}
-		}
-		if expireFound {
-			return expireEarliest.UnixMilli(), grantAmount, "expire_date"
-		}
-		if grantFound {
-			return grantEarliest.AddDate(0, 0, promoValidDays).UnixMilli(), grantAmount, "billing"
+			if expireFound {
+				return expireEarliest.UnixMilli(), grantAmount, "expire_date"
+			}
+			if grantFound {
+				return grantEarliest.AddDate(0, 0, promoValidDays).UnixMilli(), grantAmount, "billing"
+			}
 		}
 	}
 	if insts, err := m.deps.ListInstancesLive(keyID); err == nil && len(insts) > 0 {
@@ -315,42 +273,71 @@ func (m *Monitor) derivePromo(keyID string) (int64, float64, string) {
 	return 0, 0, ""
 }
 
+// promoExpiryFromAccount 从账户促销里取最早的赠金到期时间。
+func promoExpiryFromAccount(acc provider.Account) (int64, float64) {
+	var earliest time.Time
+	found := false
+	total := 0.0
+	for _, p := range acc.Promotions {
+		total += p.CreditRemaining
+		if p.ExpireDate == "" {
+			continue
+		}
+		var ts time.Time
+		if t1, err := time.Parse("2006-01-02", p.ExpireDate); err == nil {
+			ts = t1
+		} else if t2, err := time.Parse(time.RFC3339, p.ExpireDate); err == nil {
+			ts = t2
+		} else {
+			continue
+		}
+		if !found || ts.Before(earliest) {
+			earliest, found = ts, true
+		}
+	}
+	if !found {
+		return 0, total
+	}
+	return earliest.UnixMilli(), total
+}
+
 func (m *Monitor) AccountStatus(keyID string) map[string]any {
 	out := map[string]any{"keyId": keyID}
-	acc, err := m.deps.NewClient(keyID).GetAccount()
-	if err == nil {
-		available := AvailableCredit(acc)
-		acls := strSliceField(acc, "acls")
-		// root 或 provisioning 才能创建实例；acls 字段缺失（旧版 API）时视为有权限
-		canProvision := true
-		if len(acls) > 0 {
-			canProvision = false
-			for _, a := range acls {
-				if a == "root" || a == "provisioning" {
-					canProvision = true
-					break
-				}
-			}
-		}
+	module, token, merr := m.deps.Module(keyID)
+	var (
+		acc    provider.Account
+		accErr error
+	)
+	if merr != nil {
+		accErr = merr
+	} else {
+		acc, accErr = module.Account(context.Background(), token)
+	}
+	if accErr == nil {
 		out["ok"] = true
-		out["balance"] = numField(acc, "balance")
-		out["pendingCharges"] = numField(acc, "pending_charges")
-		out["available"] = available
-		out["email"] = strField(acc, "email")
-		out["name"] = strField(acc, "name")
-		out["acls"] = acls
-		out["canProvision"] = canProvision
-		// 赠金到期/总额自动推算：未手登记时用 billing history（手登记值优先）
+		out["balance"] = acc.Balance
+		out["pendingCharges"] = acc.PendingCharges
+		out["available"] = acc.Available
+		out["credit"] = acc.Credit
+		out["email"] = acc.Email
+		out["name"] = acc.Name
+		out["acls"] = acc.ACLs
+		out["canProvision"] = acc.CanProvision
+		// 赠金到期/总额自动推算：未手登记时用促销/账单历史（手登记值优先）
 		if k, kerr := m.deps.Store.GetKey(keyID); kerr == nil {
 			if k.PromoExpireAt == 0 {
-				if ts, amt, src := m.derivePromo(keyID); ts > 0 {
+				ts, total := promoExpiryFromAccount(acc)
+				src := "promotion"
+				if ts == 0 {
+					ts, total, src = m.derivePromo(keyID)
+				}
+				if ts > 0 {
 					m.deps.Store.SetKeyPromoExpire(keyID, ts)
 					out["promoExpireAt"] = ts
 					out["promoExpireAtSource"] = src
-					// 总额未手登记时顺带补全（amount 负数 = 入账）
-					if k.PromoTotal <= 0 && amt > 0 {
-						m.deps.Store.SetKeyPromoTotal(keyID, amt)
-						out["promoTotal"] = amt
+					if k.PromoTotal <= 0 && total > 0 {
+						m.deps.Store.SetKeyPromoTotal(keyID, total)
+						out["promoTotal"] = total
 						out["promoTotalSource"] = src
 					}
 				}
@@ -362,15 +349,14 @@ func (m *Monitor) AccountStatus(keyID string) map[string]any {
 	} else {
 		out["ok"] = false
 		out["available"] = 0
-		out["credentialInvalid"] = isVultrStatus(err, 401) || isVultrStatus(err, 403)
-		out["error"] = err.Error()
+		invalid := false
+		if module != nil {
+			invalid = module.IsAuthError(accErr)
+		}
+		out["credentialInvalid"] = invalid
+		out["error"] = accErr.Error()
 	}
 	return mergeVerdict(out)
-}
-
-func isVultrStatus(err error, status int) bool {
-	ve, ok := err.(*vultr.VultrError)
-	return ok && ve.Status == status
 }
 
 func mergeVerdict(s map[string]any) map[string]any {
@@ -378,10 +364,10 @@ func mergeVerdict(s map[string]any) map[string]any {
 	if !ok {
 		if invalid, _ := s["credentialInvalid"].(bool); invalid {
 			s["verdict"] = "不可用"
-			s["reason"] = "凭证失效（401/403）：API Key 错误/被吊销，或面板出口 IP 不在 Vultr Access Control 白名单"
+			s["reason"] = "凭证失效（401/403）：API Key 错误/被吊销，或面板出口 IP 不在厂商 Access Control 白名单"
 		} else {
 			s["verdict"] = "检测失败"
-			s["reason"] = "无法连接 Vultr API"
+			s["reason"] = "无法连接云厂商 API"
 		}
 		return s
 	}
@@ -459,7 +445,11 @@ func (m *Monitor) unavailableReason(k store.Key, now int64) string {
 	if k.PromoExpireAt > 0 && now > k.PromoExpireAt {
 		return "赠金已过期"
 	}
-	if _, err := m.deps.NewClient(k.ID).GetAccount(); err != nil {
+	module, token, err := m.deps.Module(k.ID)
+	if err != nil {
+		return "API 探测失败"
+	}
+	if _, err := module.Account(context.Background(), token); err != nil {
 		return "API 探测失败"
 	}
 	return ""
@@ -517,7 +507,6 @@ func (m *Monitor) ReplaceNow(keyID string) map[string]any {
 // replaceAccountFromKey 把原账号所有实例迁到替代 Token 账号，然后作废原 Token。
 // 流程：逐个创建（沿用原配置 region/plan/os/label/脚本）→ 等运行 → 迁移脚本/自愈/DDNS →
 // 删旧实例 → 原 Key 作废（加密清空，绝不再用）。
-// reason 是触发原因（赠金耗尽 / 赠金过期 / API 探测失败 / 手动）。
 func (m *Monitor) replaceAccountFromKey(keyID, reason string) {
 	label := m.keyLabelOf(keyID)
 	m.deps.Store.AddEvent("replace", "warn",
@@ -528,10 +517,14 @@ func (m *Monitor) replaceAccountFromKey(keyID, reason string) {
 		m.deps.Store.AddEvent("replace", "error", fmt.Sprintf("替代 Token 读取失败：%s", err.Error()))
 		return
 	}
-	newClient := vultr.New(replToken, m.deps.APIBase)
+	module, token, merr := m.deps.Module(keyID)
+	if merr != nil {
+		m.deps.Store.AddEvent("replace", "error", fmt.Sprintf("厂商模块解析失败：%s", merr.Error()))
+		return
+	}
 
 	// 实时拉取失败（账号已死）时回退缓存快照
-	var list []vultr.Instance
+	var list []provider.Instance
 	if live, err := m.deps.ListInstancesLive(keyID); err == nil {
 		list = live
 	} else if c := m.deps.Store.GetCache(keyID); c != nil {
@@ -542,33 +535,38 @@ func (m *Monitor) replaceAccountFromKey(keyID, reason string) {
 
 	migrated, failed := 0, 0
 	for _, inst := range list {
-		payload := map[string]any{
-			"region": inst.Region, "plan": inst.Plan, "os_id": float64(inst.OsID),
-			"label": inst.Label, "enable_ipv6": true,
+		ik := store.InstanceKey(module.ID(), inst.ID)
+		req := provider.CreateRequest{
+			Region: inst.Region, Plan: inst.Plan, OS: inst.OS,
+			Label: inst.Label, Hostname: inst.Hostname,
 		}
-		if script := m.deps.Store.GetScript(inst.ID); script != "" {
-			payload["scriptId"] = script
+		if script := m.deps.Store.GetScript(ik); script != "" {
+			req.Script = script
 		}
 		// 迁移沿用原实例的 SSH 密码（新实例 SSH 凭证不变）
-		if pw := m.deps.Store.GetPassword(inst.ID); pw != "" {
-			payload["default_password"] = pw
+		if pw := m.deps.Store.GetPassword(ik); pw != "" {
+			req.Password = pw
 		}
-		data, err := newClient.CreateInstance(payload)
+		res, err := module.Create(context.Background(), replToken, req, nil)
 		if err != nil {
 			failed++
 			m.deps.Store.AddEvent("replace", "error",
 				fmt.Sprintf("实例 %s 迁移创建失败：%s", inst.ID, err.Error()))
 			continue
 		}
-		newInst := vultr.NormalizeMap(data)
+		newInst := res.Instance
 		if newInst.ID == "" {
 			failed++
 			m.deps.Store.AddEvent("replace", "error",
-				fmt.Sprintf("实例 %s 迁移创建无实例 ID：%v", inst.ID, data))
+				fmt.Sprintf("实例 %s 迁移创建无实例 ID", inst.ID))
 			continue
 		}
+		newIK := store.InstanceKey(module.ID(), newInst.ID)
+		if res.Password != "" {
+			m.deps.Store.SetPassword(newIK, res.Password)
+		}
 		// 等新实例运行（自适应轮询，总时限 10 分钟）
-		ready, err := m.waitRunning(newClient, newInst.ID)
+		ready, err := m.waitRunning(module, replToken, newInst.ID)
 		if err != nil {
 			failed++
 			m.deps.Store.AddEvent("replace", "error",
@@ -576,29 +574,30 @@ func (m *Monitor) replaceAccountFromKey(keyID, reason string) {
 			continue
 		}
 		newID := ready.ID
+		newIK = store.InstanceKey(module.ID(), newID)
 		// 配置迁移：脚本 / 自愈 / DDNS / 密码跟随新实例
-		m.deps.Store.MoveScript(inst.ID, newID)
-		m.deps.Store.MoveSelfHeal(inst.ID, newID)
-		m.deps.Store.MoveDDNS(inst.ID, newID)
-		if pw := m.deps.Store.GetPassword(inst.ID); pw != "" {
-			m.deps.Store.SetPassword(newID, pw) // 迁移沿用原密码（创建时已指定给新实例）
-			m.deps.Store.SetPassword(inst.ID, "")
+		m.deps.Store.MoveScript(ik, newIK)
+		m.deps.Store.MoveSelfHeal(ik, newIK)
+		m.deps.Store.MoveDDNS(ik, newIK)
+		if pw := m.deps.Store.GetPassword(ik); pw != "" {
+			m.deps.Store.SetPassword(newIK, pw) // 迁移沿用原密码
+			m.deps.Store.SetPassword(ik, "")
 		}
 		// 删旧实例（账号已死时可能失败，不阻断迁移结果）
-		if err := m.deps.NewClient(keyID).DeleteInstance(inst.ID); err != nil {
+		if err := module.Delete(context.Background(), token, inst.ID); err != nil {
 			m.deps.Store.AddEvent("replace", "warn",
 				fmt.Sprintf("旧实例 %s 删除失败（%s），请在面板手动删除，避免双份计费", inst.ID, err.Error()))
 		}
 		migrated++
 		m.deps.Store.AddEvent("replace", "info",
-			fmt.Sprintf("实例 %s 已迁移到新实例 %s（%s）", inst.ID, newID, m.keyLabelOfRepl(newID)))
+			fmt.Sprintf("实例 %s 已迁移到新实例 %s（替代账号）", inst.ID, newID))
 	}
 
 	// 替代 Token 提升为正式 Key（新实例由此账号管理，实例列表/健康检测覆盖到），并刷新其缓存
 	if newKey, err := m.deps.Store.AdoptReplacementAsKey(keyID); err == nil && newKey != nil {
-		newID := newKey["id"].(string)
-		if insts, err := m.deps.ListInstancesLive(newID); err == nil {
-			m.deps.Store.SetCache(newID, toCacheInstances(insts))
+		newID, _ := newKey["id"].(string)
+		if insts, err := module.ListInstances(context.Background(), replToken); err == nil {
+			m.deps.Store.SetCache(newID, toCacheInstances(module.ID(), newID, insts))
 		}
 	} else if err != nil {
 		m.deps.Store.AddEvent("replace", "warn", fmt.Sprintf("替代 Token 提升为账号失败：%s", err.Error()))
@@ -610,43 +609,31 @@ func (m *Monitor) replaceAccountFromKey(keyID, reason string) {
 		fmt.Sprintf("账号「%s」Token 已作废：迁移 %d 台成功 / %d 台失败", label, migrated, failed))
 }
 
-// toCacheInstances 把 vultr 实例转成 store 缓存实例（账号替换后填充新账号缓存）。
-func toCacheInstances(insts []vultr.Instance) []store.Instance {
+// toCacheInstances 把统一实例转成 store 缓存实例（账号替换后填充新账号缓存）。
+func toCacheInstances(providerID, keyID string, insts []provider.Instance) []store.Instance {
 	out := make([]store.Instance, 0, len(insts))
 	for _, x := range insts {
-		out = append(out, store.Instance{
-			ID: x.ID, Label: x.Label, Hostname: x.Hostname, Status: x.Status,
-			PowerStatus: x.PowerStatus, ServerStatus: x.ServerStatus, Region: x.Region,
-			Plan: x.Plan, OS: x.OS, OsID: x.OsID, MainIP: x.MainIP,
-			V4: x.V4, V6: x.V6, VcpuCount: x.VcpuCount, Ram: x.Ram, Disk: x.Disk,
-			Tags: x.Tags, DateCreated: x.DateCreated, Features: x.Features,
-		})
+		out = append(out, convert.StoreInstance(x, providerID, keyID, "", 22, false))
 	}
 	return out
 }
 
 // waitRunning 轮询等实例运行（自适应间隔，总时限 10 分钟）。
-func (m *Monitor) waitRunning(client *vultr.Client, instanceID string) (vultr.Instance, error) {
+func (m *Monitor) waitRunning(module provider.Module, token, instanceID string) (provider.Instance, error) {
 	deadline := time.Now().Add(10 * time.Minute)
 	for i := 0; ; i++ {
-		raw, err := client.GetInstance(instanceID)
+		inst, err := module.GetInstance(context.Background(), token, instanceID)
 		if err != nil {
-			return vultr.Instance{}, err
+			return provider.Instance{}, err
 		}
-		inst := vultr.NormalizeMap(raw)
-		if inst.PowerStatus == "running" {
+		if inst.Running() {
 			return inst, nil
 		}
 		if time.Now().After(deadline) {
-			return vultr.Instance{}, fmt.Errorf("等待实例运行超时（10 分钟）")
+			return provider.Instance{}, fmt.Errorf("等待实例运行超时（10 分钟）")
 		}
 		time.Sleep(time.Duration(2+(i/15)*13) * time.Second)
 	}
-}
-
-// keyLabelOfRepl 新实例在替代 Token 账号下（未单独建 Key），统一显示名。
-func (m *Monitor) keyLabelOfRepl(instanceID string) string {
-	return "替代账号"
 }
 
 // ---------- DDNS 同步 ----------
@@ -654,8 +641,8 @@ func (m *Monitor) keyLabelOfRepl(instanceID string) string {
 const ddnsSyncInterval = 5 * time.Minute
 
 // SyncDDNSFor 立即同步单个实例的 DDNS（重建完成后调用，不等周期）。
-func (m *Monitor) SyncDDNSFor(instanceID string) {
-	cfg := m.deps.Store.GetDDNS(instanceID)
+func (m *Monitor) SyncDDNSFor(providerID, instanceID string) {
+	cfg := m.deps.Store.GetDDNS(store.InstanceKey(providerID, instanceID))
 	if cfg == nil || !cfg.Enabled || cfg.Hostname == "" {
 		return
 	}
@@ -690,7 +677,7 @@ func (m *Monitor) cfClient() *cf.Client {
 }
 
 // instanceOwner 反查实例当前所在账号（账号组替换后实例换了账号）。
-func (m *Monitor) instanceOwner(instanceID string) (string, *vultr.Instance) {
+func (m *Monitor) instanceOwner(instanceID string) (string, *provider.Instance) {
 	for _, k := range m.deps.Store.ListKeys("") {
 		if inst := m.deps.GetInstance(k.ID, instanceID); inst != nil {
 			return k.ID, inst
@@ -702,12 +689,13 @@ func (m *Monitor) instanceOwner(instanceID string) (string, *vultr.Instance) {
 // syncDDNS 执行一次同步：拉实例当前 IP → upsert Cloudflare A 记录 → 落状态。
 func (m *Monitor) syncDDNS(cfg *store.DDNSConfig, force bool) {
 	now := time.Now().UnixMilli()
+	ik := store.InstanceKey(cfg.Provider, cfg.InstanceID)
 	if !force && cfg.LastSyncAt > 0 && now-cfg.LastSyncAt < ddnsSyncInterval.Milliseconds() {
 		return
 	}
 	client := m.cfClient()
 	if client == nil {
-		m.deps.Store.PatchDDNS(cfg.InstanceID, map[string]any{
+		m.deps.Store.PatchDDNS(ik, map[string]any{
 			"lastSyncAt": float64(now),
 			"lastStatus": "未配置 Cloudflare 凭证", "lastError": "请在 DDNS 设置里填写 Cloudflare 邮箱与 API Key",
 		}, true)
@@ -715,7 +703,7 @@ func (m *Monitor) syncDDNS(cfg *store.DDNSConfig, force bool) {
 	}
 	_, inst := m.instanceOwner(cfg.InstanceID)
 	if inst == nil || inst.MainIP == "" {
-		m.deps.Store.PatchDDNS(cfg.InstanceID, map[string]any{
+		m.deps.Store.PatchDDNS(ik, map[string]any{
 			"lastSyncAt": float64(now),
 			"lastStatus": "实例不可用", "lastError": "实例不在任何账号下或无公网 IP",
 		}, true)
@@ -741,7 +729,7 @@ func (m *Monitor) syncDDNS(cfg *store.DDNSConfig, force bool) {
 		zoneLabel = zoneID // 未配置名称时用 Zone ID 显示
 	}
 	if zoneID == "" {
-		m.deps.Store.PatchDDNS(cfg.InstanceID, map[string]any{
+		m.deps.Store.PatchDDNS(ik, map[string]any{
 			"lastSyncAt": float64(now),
 			"lastStatus": "未配置 Zone", "lastError": "实例未设置 Zone ID，全局设置里也没有默认 Zone（Zone ID 与主机名至少配一项）",
 		}, true)
@@ -749,7 +737,7 @@ func (m *Monitor) syncDDNS(cfg *store.DDNSConfig, force bool) {
 	}
 	newIP, err := client.UpsertRecord(zoneID, cfg.Hostname, inst.MainIP, cfg.TTL, cfg.Proxied)
 	if err != nil {
-		m.deps.Store.PatchDDNS(cfg.InstanceID, map[string]any{
+		m.deps.Store.PatchDDNS(ik, map[string]any{
 			"lastSyncAt": float64(now), "lastStatus": "同步失败",
 			"lastError": fmt.Sprintf("Cloudflare API 调用失败：%s（确认 Zone ID 与 Token 权限）", err.Error()),
 		}, true)
@@ -757,7 +745,7 @@ func (m *Monitor) syncDDNS(cfg *store.DDNSConfig, force bool) {
 			fmt.Sprintf("实例 %s 的 DDNS 同步失败：%s", cfg.InstanceID, err.Error()))
 		return
 	}
-	m.deps.Store.PatchDDNS(cfg.InstanceID, map[string]any{
+	m.deps.Store.PatchDDNS(ik, map[string]any{
 		"lastSyncAt": float64(now), "lastStatus": "已同步", "lastError": "",
 		"lastIp": inst.MainIP,
 	}, true)
@@ -807,17 +795,20 @@ func (m *Monitor) creditTick() {
 	}
 	now := time.Now().UnixMilli()
 	for _, k := range m.deps.Store.ListKeys("") {
-		acc, err := m.deps.NewClient(k.ID).GetAccount()
+		module, token, err := m.deps.Module(k.ID)
+		if err != nil {
+			continue
+		}
+		acc, err := module.Account(context.Background(), token)
 		if err != nil {
 			continue // 账号级检测失败在账号组/健康检查里体现，不重复告警
 		}
-		available := AvailableCredit(acc)
+		available := acc.Available
 		label := k.Label
 		if label == "" {
 			label = "****" + k.Tail
 		}
 		// 0) 赠金消耗折算（每小时一次）：预估已消耗 += 月费 × 小时 / 720
-		//    Vultr API 不返回赠金余额，只能按实例月费自估
 		if m.deps.MonthlyBurn != nil && k.PromoTotal > 0 {
 			base := k.LastAccrueAt
 			if base == 0 {
@@ -954,6 +945,13 @@ func (m *Monitor) Start(intervalMs, guardMs int) {
 // API 拉取失败时跳过整轮，绝不基于陈旧数据误重建。
 func (m *Monitor) guardTick() {
 	for _, k := range m.deps.Store.ListKeys("") {
+		// 账号替换进行中：旧实例会被逐个删除并迁移，绝不能当外部删除重建
+		m.replaceMu.Lock()
+		replacing := m.replacing[k.ID]
+		m.replaceMu.Unlock()
+		if replacing {
+			continue
+		}
 		live, err := m.deps.ListInstancesLive(k.ID)
 		if err != nil {
 			continue
@@ -968,6 +966,10 @@ func (m *Monitor) guardTick() {
 		}
 		for _, x := range c.Instances {
 			if liveIDs[x.ID] {
+				continue
+			}
+			// 面板自己的重建/恢复任务正在处理这个实例：跳过
+			if m.deps.IsBusy != nil && m.deps.IsBusy(x.ID) {
 				continue
 			}
 			m.mu.Lock()
@@ -996,23 +998,19 @@ func (m *Monitor) recreateOne(keyID string, old store.Instance) {
 }
 
 // CheckInstanceNow 立即探测（可能触发重建）。
-func (m *Monitor) CheckInstanceNow(instanceID string) (map[string]any, error) {
-	cfg := m.deps.Store.GetSelfHeal(instanceID)
+func (m *Monitor) CheckInstanceNow(providerID, instanceID string) (map[string]any, error) {
+	cfg := m.deps.Store.GetSelfHeal(store.InstanceKey(providerID, instanceID))
 	if cfg == nil {
 		return nil, fmt.Errorf("该实例未配置自愈")
 	}
 	return m.CheckOne(cfg, true), nil
 }
 
-// cacheToInstances 把缓存实例转成 vultr 实例（账号替换回退路径）。
-func cacheToInstances(c *store.InstanceCache) []vultr.Instance {
-	out := make([]vultr.Instance, 0, len(c.Instances))
+// cacheToInstances 把缓存实例转成统一实例（账号替换回退路径）。
+func cacheToInstances(c *store.InstanceCache) []provider.Instance {
+	out := make([]provider.Instance, 0, len(c.Instances))
 	for _, x := range c.Instances {
-		out = append(out, vultr.Instance{
-			ID: x.ID, Label: x.Label, Hostname: x.Hostname, Status: x.Status,
-			PowerStatus: x.PowerStatus, Region: x.Region, Plan: x.Plan,
-			OsID: x.OsID, MainIP: x.MainIP, V4: x.V4, V6: x.V6, Tags: x.Tags,
-		})
+		out = append(out, convert.ToProvider(x))
 	}
 	return out
 }
@@ -1020,18 +1018,6 @@ func cacheToInstances(c *store.InstanceCache) []vultr.Instance {
 func fieldOr(target map[string]any, key, fallback string) string {
 	if v, ok := target[key].(string); ok && v != "" {
 		return v
-	}
-	return fallback
-}
-
-func fieldOrNum(target map[string]any, key string, fallback int) int {
-	switch n := target[key].(type) {
-	case float64:
-		return int(n)
-	case string:
-		var f float64
-		fmt.Sscanf(n, "%f", &f)
-		return int(f)
 	}
 	return fallback
 }

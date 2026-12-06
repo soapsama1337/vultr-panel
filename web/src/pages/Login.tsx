@@ -21,7 +21,7 @@ export function Login() {
   return (
     <div className="login-wrap">
       <form className="login-card" onSubmit={submit}>
-        <div className="login-brand">Vultr 面板</div>
+        <div className="login-brand">多云面板</div>
         <h1>登录</h1>
         <Field label="用户名"><Input id="login-user" autoComplete="username" autoFocus value={username} onChange={(e) => setUsername(e.target.value)} disabled={busy} /></Field>
         <Field label="密码"><Input id="login-pass" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} disabled={busy} /></Field>

@@ -10,6 +10,47 @@ import (
 	"vultr-panel/internal/store"
 )
 
+// TestProviderNamespacingMigration 回归：旧版单厂商状态升级到多厂商结构时，
+// 账号/实例补 provider，实例级配置键加 vultr: 前缀，单对象选项缓存归到 vultr。
+func TestProviderNamespacingMigration(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "state.json")
+	secretPath := filepath.Join(dir, "state.key")
+
+	raw := `{"version":2,"groups":[],"users":[],` +
+		`"keys":[{"id":"k1","ownerId":"u1","label":"old","tail":"1234"}],` +
+		`"caches":{"k1":{"keyId":"k1","instances":[{"id":"inst-1","label":"one"}],"fetchedAt":1}},` +
+		`"options":{"regions":[{"id":"nrt"}],"plans":[],"os":[],"fetchedAt":1},` +
+		`"scripts":{"inst-1":"echo hi"},` +
+		`"passwords":{},` +
+		`"selfHeal":{"inst-1":{"enabled":true,"keyId":"k1"}},` +
+		`"ddns":{"inst-1":{"enabled":true,"hostname":"node1"}},` +
+		`"tg":null,"cf":null,"events":[]}`
+	if err := os.WriteFile(statePath, []byte(raw), 0o600); err != nil {
+		t.Fatalf("写入状态文件失败: %v", err)
+	}
+	st, err := store.Open(statePath, secretPath, "")
+	if err != nil {
+		t.Fatalf("打开状态失败: %v", err)
+	}
+	keys := st.ListKeys("")
+	if len(keys) != 1 || keys[0].Provider != "vultr" {
+		t.Fatalf("账号 provider 未补齐: %+v", keys)
+	}
+	if got := st.GetScript(store.InstanceKey("vultr", "inst-1")); got != "echo hi" {
+		t.Errorf("脚本未命名空间化: %q", got)
+	}
+	if cfg := st.GetSelfHeal(store.InstanceKey("vultr", "inst-1")); cfg == nil || cfg.Provider != "vultr" || cfg.InstanceID != "inst-1" {
+		t.Errorf("自愈配置迁移不正确: %+v", cfg)
+	}
+	if cfg := st.GetDDNS(store.InstanceKey("vultr", "inst-1")); cfg == nil || cfg.Provider != "vultr" {
+		t.Errorf("DDNS 配置迁移不正确: %+v", cfg)
+	}
+	if opts := st.GetOptions("vultr"); opts == nil || len(opts.Regions) != 1 {
+		t.Errorf("旧选项缓存未归到 vultr: %+v", opts)
+	}
+}
+
 // TestDDNSPersistsAcrossRestart 回归：DDNS 配置必须跨重启保留。
 // Open 对所有状态文件（含 v2）都走 migrateV1，曾漏拷 DDNS 字段，
 // 导致每次重启面板 DDNS 配置全部丢失（脚本/自愈/密码都在，唯独 DDNS 消失）。
@@ -22,7 +63,7 @@ func TestDDNSPersistsAcrossRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("首次打开状态失败: %v", err)
 	}
-	if _, err := st.SetDDNS("inst-1", map[string]any{
+	if _, err := st.SetDDNS(store.InstanceKey("vultr", "inst-1"), map[string]any{
 		"enabled": true, "zoneId": "zone-1", "zoneName": "example.com",
 		"hostname": "node1", "ttl": float64(600), "proxied": true,
 	}); err != nil {
@@ -34,7 +75,7 @@ func TestDDNSPersistsAcrossRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("重启打开状态失败: %v", err)
 	}
-	got := st2.GetDDNS("inst-1")
+	got := st2.GetDDNS(store.InstanceKey("vultr", "inst-1"))
 	if got == nil {
 		t.Fatal("重启后 DDNS 配置丢失")
 	}
@@ -89,7 +130,7 @@ func TestDDNSMigratesFromV1(t *testing.T) {
 	if err != nil {
 		t.Fatalf("迁移打开状态失败: %v", err)
 	}
-	got := st.GetDDNS("inst-1")
+	got := st.GetDDNS(store.InstanceKey("vultr", "inst-1"))
 	if got == nil {
 		t.Fatal("v1 迁移后 DDNS 配置丢失")
 	}

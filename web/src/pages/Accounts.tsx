@@ -3,6 +3,7 @@ import { useApp } from '../store'
 import { api } from '../lib/api'
 import { Button, Pill } from '../components/ui'
 import { promoDaysLeft } from '../lib/format'
+import { providerOf } from '../providers'
 import type { Health, Key } from '../lib/types'
 
 function healthPill(h?: Health) {
@@ -31,7 +32,7 @@ function KeyRow({ k }: { k: Key }) {
     title: '移除账号',
     danger: true,
     confirmText: '移除',
-    message: '仅从面板移除该 API Key，不会影响 Vultr 上的任何实例。',
+    message: `仅从面板移除该 API Key，不会影响 ${providerOf(k.provider).name} 上的任何实例。`,
     onConfirm: async () => {
       try {
         await api('DELETE', `/api/account/tokens/${encodeURIComponent(k.id)}`)
@@ -59,7 +60,7 @@ function KeyRow({ k }: { k: Key }) {
   return (
     <div className="row-item">
       <div className="grow">
-        <div className="title">{k.label} {k.invalidated && <Pill bad>已作废</Pill>}</div>
+        <div className="title">{k.label} <span className="pill" style={{ borderColor: providerOf(k.provider).color, color: providerOf(k.provider).color }}>{providerOf(k.provider).short}</span> {k.invalidated && <Pill bad>已作废</Pill>}</div>
         <div className="meta mono">****{k.tail} · {k.id}</div>
         {k.pendingReplace && <div className="meta" style={{ color: 'var(--warn)' }}>账号不可用，实例配置已保存本地——配置替代 Token 后自动迁移</div>}
         {h && <div className="meta">{h.reason || ''}{h.ok ? ` · balance ${h.balance} · 未出账 ${h.pendingCharges}` : ''}</div>}

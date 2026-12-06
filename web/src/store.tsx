@@ -37,7 +37,7 @@ export interface AppValue {
 
   keys: Key[]
   instances: Instance[]
-  options: Options | null
+  options: Record<string, Options>
   health: Health[]
   events: EventItem[]
   tasks: Task[]
@@ -67,6 +67,7 @@ export interface AppValue {
   changePassword: (oldPassword: string, newPassword: string) => Promise<void>
 
   loadInstances: (silent?: boolean) => Promise<void>
+  loadOptions: (providerId: string, force?: boolean) => Promise<void>
   refresh: (keyId?: string) => Promise<void>
   powerAction: (action: string, id: string) => Promise<void>
   loadAccounts: () => Promise<void>
@@ -89,7 +90,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const [keys, setKeys] = useState<Key[]>([])
   const [instances, setInstances] = useState<Instance[]>([])
-  const [options, setOptions] = useState<Options | null>(null)
+  const [options, setOptions] = useState<Record<string, Options>>({})
   const [health, setHealth] = useState<Health[]>([])
   const [events, setEvents] = useState<EventItem[]>([])
   const [tasks, setTasks] = useState<Task[]>([])
@@ -141,6 +142,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (location.hash !== '#/' + r) location.hash = '#/' + r
   }, [])
 
+  const loadOptions = useCallback(async (providerId: string, force = false) => {
+    try {
+      const d = await api<Options>('GET', `/api/account/options?provider=${encodeURIComponent(providerId)}${force ? '&force=1' : ''}`)
+      setOptions((prev) => ({ ...prev, [providerId]: d }))
+    } catch { /* 选项可选：没有账号或接口暂不可用时不影响实例列表 */ }
+  }, [])
+
   const loadInstances = useCallback(async (silent = false) => {
     setInstancesLoading(true)
     try {
@@ -148,13 +156,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setInstances(d.instances || [])
       const ks = await api<Key[]>('GET', '/api/account/tokens')
       setKeys(ks)
-      if (!options) { try { setOptions(await api<Options>('GET', '/api/account/options')) } catch { /* 价格可选 */ } }
+      const providers = [...new Set(ks.map((k) => k.provider || 'vultr'))]
+      for (const p of providers) await loadOptions(p)
     } catch (e) { if (!silent) pushToast((e as Error).message, true); return }
     finally { setInstancesLoading(false) }
-  }, [options, pushToast])
+  }, [loadOptions, pushToast])
 
   const refresh = useCallback(async (keyId?: string) => {
-    pushToast('正在从 Vultr 拉取实例…')
+    pushToast('正在从云厂商拉取实例…')
     try {
       const d = await api<{ results: { ok: boolean; count?: number; error?: string }[] }>('POST', '/api/instances/refresh', keyId ? { keyId } : {})
       const bad = d.results.filter((r) => !r.ok)
@@ -279,7 +288,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     toasts, pushToast,
     modal, openModal, closeModal, confirm,
     boot, doLogin, doLogout, changePassword,
-    loadInstances, refresh, powerAction, loadAccounts, loadTasks, loadEvents, loadUsers, loadSettings,
+    loadInstances, loadOptions, refresh, powerAction, loadAccounts, loadTasks, loadEvents, loadUsers, loadSettings,
   }
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>

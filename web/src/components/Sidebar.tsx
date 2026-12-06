@@ -25,7 +25,7 @@ export function Sidebar() {
 
   return (
     <aside className="sidebar">
-      <div className="side-brand">Vultr 面板</div>
+      <div className="side-brand">多云面板</div>
       <nav className="side-nav">
         {items.map((n) => {
           const C = Icons[n.icon]

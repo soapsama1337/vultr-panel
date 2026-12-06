@@ -6,12 +6,13 @@ import { CONTINENT_ZH, osGroups, regionLabel } from '../lib/format'
 import { TaskDetail } from '../pages/Tasks'
 import { UserForm } from '../pages/Users'
 import type { CfConfig } from '../lib/types'
+import { PROVIDERS, providerOf } from '../providers'
 
 // ---------- 新建实例 ----------
 
 interface RegionOption { id: string; city?: string; country?: string; continent?: string }
 
-function RegionDropdown({ value, onChange, disabled }: { value: string; onChange: (id: string) => void; disabled?: boolean }) {
+function RegionDropdown({ value, onChange, disabled, providerId }: { value: string; onChange: (id: string) => void; disabled?: boolean; providerId: string }) {
   const { options } = useApp()
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
@@ -23,7 +24,7 @@ function RegionDropdown({ value, onChange, disabled }: { value: string; onChange
     return () => document.removeEventListener('mousedown', onDoc)
   }, [])
 
-  const regions = (options?.regions || []) as RegionOption[]
+  const regions = (options[providerId]?.regions || []) as RegionOption[]
   const groups = useMemo(() => {
     const m = new Map<string, RegionOption[]>()
     for (const r of regions) {
@@ -74,11 +75,11 @@ function RegionDropdown({ value, onChange, disabled }: { value: string; onChange
 }
 
 function CreateInstanceModal() {
-  const { options, keys, closeModal, openModal, pushToast } = useApp()
+  const { options, keys, closeModal, openModal, pushToast, loadOptions } = useApp()
   const [keyId, setKeyId] = useState(keys[0]?.id || '')
   const [region, setRegion] = useState('')
   const [plan, setPlan] = useState('')
-  const [os, setOs] = useState<number | ''>('')
+  const [os, setOs] = useState('')
   const [label, setLabel] = useState('')
   const [hostname, setHostname] = useState('')
   const [userData, setUserData] = useState('')
@@ -89,22 +90,25 @@ function CreateInstanceModal() {
   const [busy, setBusy] = useState(false)
 
   const key = keys.find((k) => k.id === keyId)
-  const plans = options?.plans || []
+  const provider = providerOf(key?.provider)
+  const providerOptions = options[key?.provider || 'vultr']
+  const plans = providerOptions?.plans || []
   // 套餐/系统镜像等选项数据未就绪（或提交中）时锁定全部输入，避免对着空下拉误操作
-  const locked = busy || !options
-  const osGroupsList = osGroups((options?.os || []) as { id: string; name: string; family: string }[])
+  const locked = busy || !providerOptions
+  const osGroupsList = osGroups((providerOptions?.os || []) as { id: string; name: string; family: string }[])
+  useEffect(() => { if (key?.provider) loadOptions(key.provider) }, [key?.provider, loadOptions])
 
   const submit = async () => {
     if (busy) return
     if (!key) { pushToast('请选择 API Key', true); return }
     if (!region) { pushToast('请选择机房', true); return }
     if (!plan) { pushToast('请选择套餐', true); return }
-    if (os === '') { pushToast('请选择系统镜像', true); return }
+    if (!os) { pushToast('请选择系统镜像', true); return }
     if (!label.trim()) { pushToast('请填写实例标签', true); return }
     setBusy(true)
     try {
       const d = await api<{ taskId: string }>('POST', '/api/account/instances', {
-        keyId, region, plan, os_id: Number(os), label: label.trim(), hostname: hostname.trim(),
+        keyId, region, plan, os: String(os), label: label.trim(), hostname: hostname.trim(),
         user_data: userData.trim() || undefined, password: customPw ? (password.trim() || undefined) : undefined, saveScript: savescript, enable_ipv6: ipv6,
       })
       closeModal(); openModal('task', { taskId: d.taskId })
@@ -116,16 +120,16 @@ function CreateInstanceModal() {
     <ModalShell onClose={closeModal}>
       <h2>新建实例</h2>
       <Field label="API Key"><Select value={keyId} onChange={(e) => setKeyId(e.target.value)} disabled={locked}>{keys.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}</Select></Field>
-      <Field label="机房"><RegionDropdown value={region} onChange={setRegion} disabled={locked} /></Field>
+      <Field label="机房"><RegionDropdown value={region} onChange={setRegion} disabled={locked} providerId={key?.provider || 'vultr'} /></Field>
       <div className="grid-2">
         <Field label="套餐"><Select value={plan} onChange={(e) => setPlan(e.target.value)} disabled={locked}><option value="">选择套餐</option>{plans.map((p) => <option key={p.id} value={p.id}>{p.id} · {p.vcpu} vCPU · {p.ram} MB · ${p.price}/月</option>)}</Select></Field>
-        <Field label="系统镜像"><Select value={os as string} onChange={(e) => setOs(e.target.value ? Number(e.target.value) : '')} disabled={locked}><option value="">选择系统</option>{osGroupsList.flatMap((g) => g.items.map((o) => <option key={o.id} value={o.id}>{o.name}</option>))}</Select></Field>
+        <Field label={provider.osLabel}><Select value={os} onChange={(e) => setOs(e.target.value)} disabled={locked}><option value="">选择系统</option>{osGroupsList.flatMap((g) => g.items.map((o) => <option key={o.id} value={o.id}>{o.name}</option>))}</Select></Field>
       </div>
       <Field label="实例标签"><Input value={label} onChange={(e) => setLabel(e.target.value)} disabled={locked} /></Field>
       <Field label="主机名（可选）"><Input value={hostname} onChange={(e) => setHostname(e.target.value)} disabled={locked} /></Field>
-      <label className="check"><input type="checkbox" checked={customPw} onChange={(e) => setCustomPw(e.target.checked)} /><span>自定义 SSH 密码（不勾选则由 Vultr 自动生成）</span></label>
-      {customPw && <Field label="SSH 密码"><Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="留空则由 Vultr 自动生成" disabled={locked} /></Field>}
-      <Field label="开机脚本（user_data，可选）"><Textarea value={userData} onChange={(e) => setUserData(e.target.value)} placeholder="#!/bin/bash&#10;..." disabled={locked} /></Field>
+      <label className="check"><input type="checkbox" checked={customPw} onChange={(e) => setCustomPw(e.target.checked)} /><span>自定义 SSH 密码（{provider.passwordHint}）</span></label>
+      {customPw && <Field label="SSH 密码"><Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={provider.passwordHint} disabled={locked} /></Field>}
+      <Field label="开机脚本（user_data，可选）" hint={provider.scriptHint}><Textarea value={userData} onChange={(e) => setUserData(e.target.value)} placeholder="#!/bin/bash&#10;..." disabled={locked} /></Field>
       <label className="check"><input type="checkbox" checked={savescript} onChange={(e) => setSavescript(e.target.checked)} /><span>把开机脚本保存到实例元数据（重建时自动继承）</span></label>
       <label className="check"><input type="checkbox" checked={ipv6} onChange={(e) => setIpv6(e.target.checked)} /><span>启用 IPv6</span></label>
       <ModalFoot>
@@ -182,7 +186,8 @@ function ManageModal({ id }: { id: string }) {
 // ---------- 脚本 / 密码 ----------
 
 function ScriptModal({ id }: { id: string }) {
-  const { closeModal, pushToast } = useApp()
+  const { closeModal, pushToast, instances } = useApp()
+  const provider = providerOf(instances.find((i) => i.id === id)?.provider)
   const [script, setScript] = useState('')
   const [loading, setLoading] = useState(true)
   useEffect(() => {
@@ -314,7 +319,7 @@ function DdnsModal({ id }: { id: string }) {
     catch (e) { pushToast((e as Error).message, true) }
   }
   const sync = async () => { try { const c = await api<{ lastStatus: string }>('POST', `/api/instances/${encodeURIComponent(id)}/ddns/sync`); pushToast(`同步完成：${c.lastStatus}`); closeModal() } catch (e) { pushToast((e as Error).message, true) } }
-  const del = () => confirm({ title: '删除 DDNS 配置', danger: true, confirmText: '删除', message: 'Vultr 后台的 DNS 记录本身保留。', onConfirm: async () => { try { await api('DELETE', `/api/instances/${encodeURIComponent(id)}/ddns`); pushToast('已删除'); closeModal() } catch (e) { pushToast((e as Error).message, true) } } })
+  const del = () => confirm({ title: '删除 DDNS 配置', danger: true, confirmText: '删除', message: '云厂商后台的 DNS 记录本身保留。', onConfirm: async () => { try { await api('DELETE', `/api/instances/${encodeURIComponent(id)}/ddns`); pushToast('已删除'); closeModal() } catch (e) { pushToast((e as Error).message, true) } } })
 
   return (
     <ModalShell onClose={closeModal}>
@@ -358,18 +363,21 @@ function ReplacementModal({ keyId }: { keyId: string }) {
 
 function AddKeyModal() {
   const { closeModal, pushToast, loadAccounts } = useApp()
+  const [providerId, setProviderId] = useState('vultr')
   const [label, setLabel] = useState('')
   const [token, setToken] = useState('')
+  const provider = providerOf(providerId)
   const add = async () => {
     if (!label.trim() || !token.trim()) { pushToast('标签与 API Key 都必填', true); return }
-    try { await api('POST', '/api/account/tokens', { label: label.trim(), apiKey: token.trim() }); pushToast('API Key 已添加'); closeModal(); loadAccounts() }
+    try { await api('POST', '/api/account/tokens', { provider: providerId, label: label.trim(), apiKey: token.trim() }); pushToast('API Key 已添加'); closeModal(); loadAccounts() }
     catch (e) { pushToast((e as Error).message, true) }
   }
   return (
     <ModalShell onClose={closeModal}>
-      <h2>添加 API Key</h2>
-      <Field label="标签"><Input value={label} onChange={(e) => setLabel(e.target.value)} /></Field>
-      <Field label="API Key"><Input type="password" value={token} onChange={(e) => setToken(e.target.value)} /></Field>
+      <h2>添加云账号</h2>
+      <Field label="云厂商"><Select value={providerId} onChange={(e) => setProviderId(e.target.value)}>{PROVIDERS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</Select></Field>
+      <Field label="标签"><Input value={label} onChange={(e) => setLabel(e.target.value)} placeholder={`例如：${provider.name} 主账号`} /></Field>
+      <Field label="API Key" hint={provider.apiKeyHint}><Input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder={provider.apiKeyPlaceholder} /></Field>
       <ModalFoot><Button onClick={closeModal}>取消</Button><Button variant="primary" onClick={add}>添加</Button></ModalFoot>
     </ModalShell>
   )

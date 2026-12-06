@@ -364,3 +364,62 @@ func numFieldOf(m map[string]any, key string) float64 {
 }
 
 func nowPlus(d time.Duration) time.Time { return time.Now().Add(d) }
+
+// TestManualRebuildDoesNotTriggerGuard 回归：手动删机重建期间旧实例消失是
+// 面板自己干的，实例守护不得把它当成「外部删除」再重建一台（双份计费）。
+func TestManualRebuildDoesNotTriggerGuard(t *testing.T) {
+	h := newHarness(t)
+	h.login()
+
+	tok := h.call("POST", "/api/account/tokens", map[string]any{"label": "账号R", "apiKey": "MOCK-R-TOKEN"})
+	h.call("POST", "/api/instances/refresh", nil)
+	create := h.call("POST", "/api/account/instances", map[string]any{
+		"keyId": tok["id"], "region": "nrt", "plan": "vc2-1c-2gb", "os_id": float64(1743),
+		"label": "手动重建实例", "saveScript": true,
+	})
+	oldID := str(h.waitTask(str(create["taskId"]), "创建实例")["instanceId"])
+
+	rebuild := h.call("POST", "/api/instances/"+oldID+"/rebuild", nil)
+	newID := str(h.waitTask(str(rebuild["taskId"]), "手动重建")["instanceId"])
+	if newID == "" || newID == oldID {
+		t.Fatalf("手动重建未产生新实例: old=%s new=%s", oldID, newID)
+	}
+
+	// 守护循环 1.5s 一轮：再等两轮以上，确认没有额外的自动重建
+	if h.waitEvent(func(ev map[string]any) bool {
+		return ev["type"] == "recreate"
+	}, 4*time.Second) {
+		t.Fatal("手动重建触发了外部删除自动重建（守护未识别面板自己的重建）")
+	}
+	list := instList(h.call("GET", "/api/instances", nil))
+	if len(list) != 1 {
+		t.Fatalf("手动重建后实例数量应为 1，实际 %d: %v", len(list), list)
+	}
+	if !hasInstance(list, newID) || hasInstance(list, oldID) {
+		t.Fatalf("缓存里应为新实例 %s、不含旧实例 %s", newID, oldID)
+	}
+}
+
+// TestManualDeleteDoesNotTriggerGuard 回归：面板手动删除实例后守护不得自动重建。
+// 守护在「云端已删除、缓存尚未更新」的窗口里会误判为外部删除。
+func TestManualDeleteDoesNotTriggerGuard(t *testing.T) {
+	h := newHarness(t)
+	h.login()
+
+	tok := h.call("POST", "/api/account/tokens", map[string]any{"label": "账号D", "apiKey": "MOCK-D-TOKEN"})
+	h.call("POST", "/api/instances/refresh", nil)
+	create := h.call("POST", "/api/account/instances", map[string]any{
+		"keyId": tok["id"], "region": "nrt", "plan": "vc2-1c-2gb", "os_id": float64(1743),
+		"label": "手动删除实例",
+	})
+	id := str(h.waitTask(str(create["taskId"]), "创建实例")["instanceId"])
+
+	h.call("DELETE", "/api/instances/"+id, nil)
+
+	if h.waitEvent(func(ev map[string]any) bool { return ev["type"] == "recreate" }, 4*time.Second) {
+		t.Fatal("手动删除触发了外部删除自动重建")
+	}
+	if list := instList(h.call("GET", "/api/instances", nil)); len(list) != 0 {
+		t.Fatalf("手动删除后实例仍在: %v", list)
+	}
+}

@@ -3,14 +3,38 @@ import { useApp } from '../store'
 import { api } from '../lib/api'
 import { Button, Input, Pill, Select, Stat } from '../components/ui'
 import { regionLabel } from '../lib/format'
+import { providerOf } from '../providers'
 import type { Instance } from '../lib/types'
+
+function isRunning(i: Instance) {
+  const s = (i.status || '').toLowerCase()
+  const p = (i.powerStatus || '').toLowerCase()
+  return p === 'running' || s === 'running' || (s === 'active' && p === 'running')
+}
+
+function isStopped(i: Instance) {
+  const s = (i.status || '').toLowerCase()
+  const p = (i.powerStatus || '').toLowerCase()
+  return p === 'stopped' || s === 'offline' || s === 'stopped'
+}
+
+function isPending(i: Instance) {
+  const s = (i.status || '').toLowerCase()
+  const p = (i.powerStatus || '').toLowerCase()
+  return s === 'pending' || s === 'provisioning' || s === 'booting' || p === 'starting'
+}
+
+function ProviderBadge({ id }: { id?: string }) {
+  const p = providerOf(id)
+  return <span className="pill" style={{ borderColor: p.color, color: p.color }}>{p.short}</span>
+}
 
 function statusPill(i: Instance) {
   const s = (i.status || '').toLowerCase()
   const p = (i.powerStatus || '').toLowerCase()
-  if (s === 'active' && p === 'running') return <Pill ok>运行中</Pill>
-  if (s === 'pending' || p === 'starting') return <Pill warn>创建中</Pill>
-  if (p === 'stopped') return <Pill>已关机</Pill>
+  if (isRunning(i)) return <Pill ok>运行中</Pill>
+  if (isPending(i)) return <Pill warn>创建中</Pill>
+  if (isStopped(i)) return <Pill>已关机</Pill>
   if (s === 'resizing' || s === 'restoring') return <Pill accent>{s}</Pill>
   return <Pill>{i.powerStatus || i.status || '未知'}</Pill>
 }
@@ -56,7 +80,7 @@ function InstanceTable({ rows }: { rows: Instance[] }) {
         {rows.map((i) => (
           <tr key={i.id}>
             <td>
-              <div className="cell-main">{i.label || i.id}</div>
+              <div className="cell-main">{i.label || i.id} <ProviderBadge id={i.provider} /></div>
               <div className="cell-sub mono">{i.id}</div>
             </td>
             <td>
@@ -113,31 +137,27 @@ export function Instances() {
   const filtered = useMemo(() => {
     const t = text.trim().toLowerCase()
     return instances.filter((i) => {
-      const running = i.status === 'active' && i.powerStatus === 'running'
-      const stopped = i.powerStatus === 'stopped'
-      const pending = (i.status || '').toLowerCase() === 'pending'
-      if (status === 'running' && !running) return false
-      if (status === 'stopped' && !stopped) return false
-      if (status === 'pending' && !pending) return false
+      if (status === 'running' && !isRunning(i)) return false
+      if (status === 'stopped' && !isStopped(i)) return false
+      if (status === 'pending' && !isPending(i)) return false
       if (!t) return true
-      return [i.label, i.id, i.mainIp, i.region, regionLabel(i.region, i.city, i.country), i.plan, i.os, i.keyLabel]
+      return [i.label, i.id, i.mainIp, i.region, regionLabel(i.region, i.city, i.country), i.plan, i.os, i.keyLabel, providerOf(i.provider).name]
         .join(' ').toLowerCase().includes(t)
     })
   }, [instances, text, status])
 
   const monthlyCost = useMemo(() => {
-    const plans = (options && options.plans) || []
-    const map = new Map(plans.map((p) => [p.id, Number(p.price) || 0]))
+    const maps = new Map(Object.entries(options).map(([k, o]) => [k, new Map((o.plans || []).map((p) => [p.id, Number(p.price) || 0]))]))
     let total = 0, unknown = 0
     for (const i of instances) {
-      const p = map.get(i.plan || '')
+      const p = maps.get(i.provider || 'vultr')?.get(i.plan || '')
       if (p == null) unknown++
       else total += p
     }
     return { total, unknown }
   }, [instances, options])
 
-  const running = instances.filter((i) => i.status === 'active' && i.powerStatus === 'running').length
+  const running = instances.filter(isRunning).length
 
   const groups = useMemo(() => {
     const m = new Map<string, { label: string; rows: Instance[] }>()
@@ -158,7 +178,7 @@ export function Instances() {
       <>
         <div className="page-head"><h1>实例</h1></div>
         <div className="empty">
-          没有绑定 Vultr API Key。<br /><br />
+          没有绑定任何云账号。<br /><br />
           <a href="#/accounts" className="btn btn-primary">去添加账号</a>
         </div>
       </>
@@ -212,7 +232,7 @@ export function Instances() {
           )}
 
       {!instancesLoading && instances.length === 0 && (
-        <div className="empty">列表为空，点击「刷新」从 Vultr 拉取实例</div>
+        <div className="empty">列表为空，点击「刷新」从云厂商拉取实例</div>
       )}
     </>
   )

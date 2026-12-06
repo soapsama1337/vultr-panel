@@ -1,4 +1,4 @@
-// 命令 vultr-panel 是面板入口：单进程 Web 服务，前端内嵌进二进制。
+// 命令 panel 是多云开机面板入口：单进程 Web 服务，前端内嵌进二进制。
 //
 // 运行：go run ./cmd/panel（或编译后 ./panel）
 // 环境变量见 Config 与 README。
@@ -38,12 +38,14 @@ func envInt(key string, fallback int) int {
 
 func main() {
 	var (
-		bind    = flag.String("bind", envOr("PANEL_BIND", "127.0.0.1"), "监听地址（对外暴露必须挂反向代理 + TLS）")
-		port    = flag.Int("port", envInt("PANEL_PORT", 8787), "监听端口")
-		state   = flag.String("state", envOr("PANEL_STATE", "data/state.json"), "状态文件路径（0600）")
-		sshPort = flag.Int("ssh-port", envInt("PANEL_SSH_PORT", 22), "生成 SSH 命令与端口探测的端口")
-		apiBase = flag.String("api", envOr("VULTR_API_BASE", "https://api.vultr.com/v2"), "Vultr API 地址")
-		secret  = flag.String("secret", os.Getenv("VULTR_PANEL_SECRET_KEY"), "加密主密钥（默认自动生成 <state>.key）")
+		bind      = flag.String("bind", envOr("PANEL_BIND", "127.0.0.1"), "监听地址（对外暴露必须挂反向代理 + TLS）")
+		port      = flag.Int("port", envInt("PANEL_PORT", 8787), "监听端口")
+		state     = flag.String("state", envOr("PANEL_STATE", "data/state.json"), "状态文件路径（0600）")
+		sshPort   = flag.Int("ssh-port", envInt("PANEL_SSH_PORT", 22), "生成 SSH 命令与端口探测的端口")
+		vultrAPI  = flag.String("vultr-api", envOr("VULTR_API_BASE", "https://api.vultr.com/v2"), "Vultr API 地址")
+		linodeAPI = flag.String("linode-api", envOr("LINODE_API_BASE", "https://api.linode.com/v4"), "Linode API 地址")
+		doAPI     = flag.String("digitalocean-api", envOr("DIGITALOCEAN_API_BASE", "https://api.digitalocean.com/v2"), "DigitalOcean API 地址")
+		secret    = flag.String("secret", envOr("PANEL_SECRET_KEY", os.Getenv("VULTR_PANEL_SECRET_KEY")), "加密主密钥（默认自动生成 <state>.key）")
 	)
 	flag.Parse()
 
@@ -56,13 +58,17 @@ func main() {
 	}
 
 	srv, err := server.New(server.Config{
-		Bind:          *bind,
-		Port:          *port,
-		StatePath:     statePath,
-		SecretPath:    secretPath,
-		Secret:        *secret,
-		SSHPort:       *sshPort,
-		APIBase:       *apiBase,
+		Bind:       *bind,
+		Port:       *port,
+		StatePath:  statePath,
+		SecretPath: secretPath,
+		Secret:     *secret,
+		SSHPort:    *sshPort,
+		ProviderAPIBase: map[string]string{
+			"vultr":        *vultrAPI,
+			"linode":       *linodeAPI,
+			"digitalocean": *doAPI,
+		},
 		MonitorTickMs: envInt("PANEL_MONITOR_TICK", 60000),
 		SelfHealProbe: os.Getenv("PANEL_SELF_HEAL_PROBE"),
 	}, st)
@@ -94,8 +100,8 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("vultr-panel 已启动: http://%s:%d", *bind, *port)
-		log.Printf("Vultr API: %s", *apiBase)
+		log.Printf("panel 已启动: http://%s:%d", *bind, *port)
+		log.Printf("云厂商 API: Vultr=%s Linode=%s DigitalOcean=%s", *vultrAPI, *linodeAPI, *doAPI)
 		log.Printf("状态文件: %s", statePath)
 		if st.InitialAdminPassword() != "" {
 			log.Printf("初始管理员账号：admin / 密码：%s（请尽快登录修改）", st.InitialAdminPassword())

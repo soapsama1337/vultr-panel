@@ -8,6 +8,7 @@
 package store
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -159,10 +160,12 @@ type User struct {
 	CreatedAt int64  `json:"createdAt"`
 }
 
-// Key 是一条 Vultr API Key，Token 用 AES-256-GCM 加密落盘，只回显尾 4 位。
+// Key 是一条云厂商 API Key（账号），Token 用 AES-256-GCM 加密落盘，只回显尾 4 位。
+// Provider 指向所属的面板模块（vultr / linode / ...），旧数据默认 vultr。
 type Key struct {
 	ID        string `json:"id"`
 	OwnerID   string `json:"ownerId"`
+	Provider  string `json:"provider,omitempty"`
 	Label     string `json:"label"`
 	Enc       Blob   `json:"enc"`
 	Tail      string `json:"tail"`
@@ -217,6 +220,7 @@ type Instance struct {
 	SSHCommand  string `json:"sshCommand,omitempty"`
 	KeyID       string `json:"keyId,omitempty"`
 	KeyLabel    string `json:"keyLabel,omitempty"`
+	Provider    string `json:"provider,omitempty"`
 	HasPassword bool   `json:"hasPassword,omitempty"`
 }
 
@@ -234,6 +238,49 @@ type Options struct {
 	SSHKeys        []SSHKeyOption        `json:"sshKeys"`
 	StartupScripts []StartupScriptOption `json:"startupScripts"`
 	FetchedAt      int64                 `json:"fetchedAt"`
+}
+
+// ProviderOptions 按厂商保存下拉选项缓存（vultr / linode / ...）。
+// 兼容旧版单对象格式：读到 {regions,plans,os,...} 时自动归到 vultr。
+type ProviderOptions map[string]*Options
+
+func (m *ProviderOptions) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return err
+	}
+	out := ProviderOptions{}
+	if _, oldFormat := raw["regions"]; oldFormat {
+		var o Options
+		if err := json.Unmarshal(trimmed, &o); err != nil {
+			return err
+		}
+		out["vultr"] = &o
+		*m = out
+		return nil
+	}
+	if _, oldFormat := raw["plans"]; oldFormat {
+		var o Options
+		if err := json.Unmarshal(trimmed, &o); err != nil {
+			return err
+		}
+		out["vultr"] = &o
+		*m = out
+		return nil
+	}
+	for k, v := range raw {
+		var o Options
+		if err := json.Unmarshal(v, &o); err != nil {
+			return err
+		}
+		out[k] = &o
+	}
+	*m = out
+	return nil
 }
 
 type RegionOption struct {
@@ -274,6 +321,7 @@ type StartupScriptOption struct {
 // SelfHealConfig 是单实例被墙自愈配置 + 运行时状态。
 type SelfHealConfig struct {
 	InstanceID       string `json:"instanceId"`
+	Provider         string `json:"provider,omitempty"`
 	KeyID            string `json:"keyId,omitempty"`
 	Enabled          bool   `json:"enabled"`
 	Port             int    `json:"port"`
@@ -294,6 +342,7 @@ type SelfHealConfig struct {
 // 重建 / 账号组替换换 IP 后自动同步；监测循环周期性兜底同步。
 type DDNSConfig struct {
 	InstanceID string `json:"instanceId"`
+	Provider   string `json:"provider,omitempty"`
 	Enabled    bool   `json:"enabled"`
 	ZoneID     string `json:"zoneId"`
 	ZoneName   string `json:"zoneName"`
@@ -349,7 +398,7 @@ type State struct {
 	Users     []User                     `json:"users"`
 	Keys      []Key                      `json:"keys"`
 	Caches    map[string]*InstanceCache  `json:"caches"`
-	Options   *Options                   `json:"options"`
+	Options   ProviderOptions            `json:"options"`
 	Scripts   map[string]string          `json:"scripts"`
 	Passwords map[string]Blob            `json:"passwords"`
 	SelfHeal  map[string]*SelfHealConfig `json:"selfHeal"`
@@ -367,7 +416,7 @@ type v1State struct {
 	Keys      []Key                      `json:"keys"`
 	Cache     map[string]*InstanceCache  `json:"cache"`
 	Caches    map[string]*InstanceCache  `json:"caches"`
-	Options   *Options                   `json:"options"`
+	Options   ProviderOptions            `json:"options"`
 	Scripts   map[string]string          `json:"scripts"`
 	Passwords map[string]Blob            `json:"passwords"`
 	SelfHeal  map[string]*SelfHealConfig `json:"selfHeal"`
@@ -386,6 +435,7 @@ func emptyState() *State {
 		Users:     []User{},
 		Keys:      []Key{},
 		Caches:    map[string]*InstanceCache{},
+		Options:   ProviderOptions{},
 		Scripts:   map[string]string{},
 		Passwords: map[string]Blob{},
 		SelfHeal:  map[string]*SelfHealConfig{},
@@ -395,6 +445,92 @@ func emptyState() *State {
 
 		Events: []Event{},
 	}
+}
+
+// InstanceKey 返回实例级配置（脚本/密码/自愈/DDNS）在 store 里的命名空间 key：
+// provider:instanceID。不同厂商的数字 ID 可能撞车，必须带厂商前缀。
+func InstanceKey(providerID, instanceID string) string {
+	if providerID == "" {
+		providerID = "vultr"
+	}
+	return providerID + ":" + instanceID
+}
+
+// splitInstanceKey 拆命名空间 key；旧数据没有前缀时按 vultr 处理。
+func splitInstanceKey(ik string) (providerID, instanceID string) {
+	if p, rest, ok := strings.Cut(ik, ":"); ok {
+		return p, rest
+	}
+	return "vultr", ik
+}
+
+// normalizeProviders 把旧版（单厂商）状态补齐为多厂商结构：
+// Key/缓存实例补 provider，实例级配置键加厂商前缀，选项缓存归到 vultr。
+func normalizeProviders(st *State) {
+	providerOf := map[string]string{}
+	for i := range st.Keys {
+		if st.Keys[i].Provider == "" {
+			st.Keys[i].Provider = "vultr"
+		}
+		providerOf[st.Keys[i].ID] = st.Keys[i].Provider
+	}
+	for _, c := range st.Caches {
+		if c == nil {
+			continue
+		}
+		p := providerOf[c.KeyID]
+		if p == "" {
+			p = "vultr"
+		}
+		for j := range c.Instances {
+			if c.Instances[j].Provider == "" {
+				c.Instances[j].Provider = p
+			}
+		}
+	}
+	if st.Options == nil {
+		st.Options = ProviderOptions{}
+	}
+
+	scripts := make(map[string]string, len(st.Scripts))
+	for k, v := range st.Scripts {
+		p, id := splitInstanceKey(k)
+		scripts[InstanceKey(p, id)] = v
+	}
+	st.Scripts = scripts
+
+	passwords := make(map[string]Blob, len(st.Passwords))
+	for k, v := range st.Passwords {
+		p, id := splitInstanceKey(k)
+		passwords[InstanceKey(p, id)] = v
+	}
+	st.Passwords = passwords
+
+	selfHeal := make(map[string]*SelfHealConfig, len(st.SelfHeal))
+	for k, c := range st.SelfHeal {
+		p, id := splitInstanceKey(k)
+		if c.Provider == "" {
+			c.Provider = p
+		}
+		if c.InstanceID == "" {
+			c.InstanceID = id
+		}
+		selfHeal[InstanceKey(c.Provider, c.InstanceID)] = c
+	}
+	st.SelfHeal = selfHeal
+
+	ddns := make(map[string]*DDNSConfig, len(st.DDNS))
+	for k, c := range st.DDNS {
+		p, id := splitInstanceKey(k)
+		if c.Provider == "" {
+			c.Provider = p
+		}
+		if c.InstanceID == "" {
+			c.InstanceID = id
+		}
+		ddns[InstanceKey(c.Provider, c.InstanceID)] = c
+	}
+	st.DDNS = ddns
 }
 
 // migrateV1 把 Node 版 state.json 迁移到 v2 结构。
@@ -444,6 +580,7 @@ func migrateV1(raw []byte) (*State, error) {
 	if s.Events == nil {
 		s.Events = []Event{}
 	}
+	normalizeProviders(s)
 	return s, nil
 }
 
@@ -562,6 +699,7 @@ func Open(statePath, secretPath, envSecret string) (*Store, error) {
 	default:
 		return nil, fmt.Errorf("读取状态文件失败: %w", err)
 	}
+	normalizeProviders(st)
 
 	s := &Store{state: st, path: statePath, encKey: encKey, sessionKey: sessionKey}
 	if len(st.Users) == 0 {
@@ -836,15 +974,18 @@ func (s *Store) ListKeys(ownerID string) []Key {
 	return out
 }
 
-func (s *Store) AddKey(ownerID, label, apiKey string, promoExpireAt int64, promoTotal float64) (map[string]any, error) {
+func (s *Store) AddKey(ownerID, providerID, label, apiKey string, promoExpireAt int64, promoTotal float64) (map[string]any, error) {
 	apiKey = trimSpace(apiKey)
 	if apiKey == "" {
 		return nil, errors.New("API Key 不能为空")
 	}
+	if providerID == "" {
+		providerID = "vultr"
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := Key{
-		ID: newID(), OwnerID: ownerID, Label: trimSpace(label),
+		ID: newID(), OwnerID: ownerID, Provider: providerID, Label: trimSpace(label),
 		Enc:       encrypt(apiKey, s.encKey),
 		CreatedAt: time.Now().UnixMilli(),
 	}
@@ -869,7 +1010,7 @@ func (s *Store) AddKey(ownerID, label, apiKey string, promoExpireAt int64, promo
 // publicKeyLocked 返回 Key 的公开投影（不含加密密文）。
 func (s *Store) publicKeyLocked(k *Key) map[string]any {
 	return map[string]any{
-		"id": k.ID, "label": k.Label, "tail": k.Tail,
+		"id": k.ID, "label": k.Label, "tail": k.Tail, "provider": k.Provider,
 		"ownerId": k.OwnerID, "createdAt": k.CreatedAt,
 		"promoExpireAt": k.PromoExpireAt,
 		"promoTotal":    k.PromoTotal, "promoSpent": k.PromoSpent,
@@ -1069,17 +1210,20 @@ func (s *Store) MarkStale(keyID string) {
 	}
 }
 
-func (s *Store) GetOptions() *Options {
+func (s *Store) GetOptions(providerID string) *Options {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.state.Options
+	return s.state.Options[providerID]
 }
 
-func (s *Store) SetOptions(o *Options) {
+func (s *Store) SetOptions(providerID string, o *Options) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	o.FetchedAt = time.Now().UnixMilli()
-	s.state.Options = o
+	if s.state.Options == nil {
+		s.state.Options = ProviderOptions{}
+	}
+	s.state.Options[providerID] = o
 	_ = s.saveLocked()
 }
 
@@ -1182,8 +1326,12 @@ func (s *Store) GetSelfHeal(id string) *SelfHealConfig {
 		return nil
 	}
 	out := *c
+	p, raw := splitInstanceKey(id)
+	if out.Provider == "" {
+		out.Provider = p
+	}
 	if out.InstanceID == "" {
-		out.InstanceID = id
+		out.InstanceID = raw
 	}
 	fillSelfHealDefaults(&out)
 	return &out
@@ -1195,8 +1343,12 @@ func (s *Store) ListSelfHeal() []*SelfHealConfig {
 	out := make([]*SelfHealConfig, 0, len(s.state.SelfHeal))
 	for id, c := range s.state.SelfHeal {
 		cp := *c
+		p, raw := splitInstanceKey(id)
+		if cp.Provider == "" {
+			cp.Provider = p
+		}
 		if cp.InstanceID == "" {
-			cp.InstanceID = id
+			cp.InstanceID = raw
 		}
 		fillSelfHealDefaults(&cp)
 		out = append(out, &cp)
@@ -1210,7 +1362,9 @@ func (s *Store) SetSelfHeal(id string, cfg map[string]any) (*SelfHealConfig, err
 	cur := s.state.SelfHeal[id]
 	if cur == nil {
 		// 新建时以默认值打底，避免只 PUT enabled:true 落库零值配置
+		p, raw := splitInstanceKey(id)
 		cur = &SelfHealConfig{
+			Provider: p, InstanceID: raw,
 			Enabled: false, Port: 22, IntervalSec: 300, FailThreshold: 3,
 			MaxRebuildPerDay: 3,
 			FailCount:        0, LastStatus: "unknown", LastError: "",
@@ -1223,7 +1377,7 @@ func (s *Store) SetSelfHeal(id string, cfg map[string]any) (*SelfHealConfig, err
 	}
 	out := *cur
 	if out.InstanceID == "" {
-		out.InstanceID = id
+		_, out.InstanceID = splitInstanceKey(id)
 	}
 	return &out, nil
 }
@@ -1269,7 +1423,8 @@ func (s *Store) PatchSelfHeal(id string, patch map[string]any, persist bool) *Se
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state.SelfHeal[id] == nil {
-		s.state.SelfHeal[id] = &SelfHealConfig{InstanceID: id}
+		p, raw := splitInstanceKey(id)
+		s.state.SelfHeal[id] = &SelfHealConfig{Provider: p, InstanceID: raw}
 	}
 	c := s.state.SelfHeal[id]
 	if v, ok := patch["failCount"].(float64); ok {
@@ -1298,7 +1453,7 @@ func (s *Store) PatchSelfHeal(id string, patch map[string]any, persist bool) *Se
 	}
 	out := *c
 	if out.InstanceID == "" {
-		out.InstanceID = id
+		_, out.InstanceID = splitInstanceKey(id)
 	}
 	return &out
 }
@@ -1314,6 +1469,8 @@ func (s *Store) MoveSelfHeal(oldID, newID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if c, ok := s.state.SelfHeal[oldID]; ok {
+		_, raw := splitInstanceKey(newID)
+		c.InstanceID = raw
 		s.state.SelfHeal[newID] = c
 		delete(s.state.SelfHeal, oldID)
 		_ = s.saveLocked()
@@ -1338,8 +1495,12 @@ func (s *Store) GetDDNS(id string) *DDNSConfig {
 		return nil
 	}
 	out := *c
+	p, raw := splitInstanceKey(id)
+	if out.Provider == "" {
+		out.Provider = p
+	}
 	if out.InstanceID == "" {
-		out.InstanceID = id
+		out.InstanceID = raw
 	}
 	fillDDNSDefaults(&out)
 	return &out
@@ -1351,8 +1512,12 @@ func (s *Store) ListDDNS() []*DDNSConfig {
 	out := make([]*DDNSConfig, 0, len(s.state.DDNS))
 	for id, c := range s.state.DDNS {
 		cp := *c
+		p, raw := splitInstanceKey(id)
+		if cp.Provider == "" {
+			cp.Provider = p
+		}
 		if cp.InstanceID == "" {
-			cp.InstanceID = id
+			cp.InstanceID = raw
 		}
 		fillDDNSDefaults(&cp)
 		out = append(out, &cp)
@@ -1365,7 +1530,8 @@ func (s *Store) SetDDNS(id string, cfg map[string]any) (*DDNSConfig, error) {
 	defer s.mu.Unlock()
 	cur := s.state.DDNS[id]
 	if cur == nil {
-		cur = &DDNSConfig{TTL: 300}
+		p, raw := splitInstanceKey(id)
+		cur = &DDNSConfig{Provider: p, InstanceID: raw, TTL: 300}
 		s.state.DDNS[id] = cur
 	}
 	if v, ok := cfg["enabled"].(bool); ok {
@@ -1391,7 +1557,7 @@ func (s *Store) SetDDNS(id string, cfg map[string]any) (*DDNSConfig, error) {
 	}
 	out := *cur
 	if out.InstanceID == "" {
-		out.InstanceID = id
+		_, out.InstanceID = splitInstanceKey(id)
 	}
 	return &out, nil
 }
@@ -1401,7 +1567,8 @@ func (s *Store) PatchDDNS(id string, patch map[string]any, persist bool) *DDNSCo
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state.DDNS[id] == nil {
-		s.state.DDNS[id] = &DDNSConfig{TTL: 300}
+		p, raw := splitInstanceKey(id)
+		s.state.DDNS[id] = &DDNSConfig{Provider: p, InstanceID: raw, TTL: 300}
 	}
 	c := s.state.DDNS[id]
 	if v, ok := patch["lastSyncAt"].(float64); ok {
@@ -1424,7 +1591,7 @@ func (s *Store) PatchDDNS(id string, patch map[string]any, persist bool) *DDNSCo
 	}
 	out := *c
 	if out.InstanceID == "" {
-		out.InstanceID = id
+		_, out.InstanceID = splitInstanceKey(id)
 	}
 	return &out
 }
@@ -1440,6 +1607,8 @@ func (s *Store) MoveDDNS(oldID, newID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if c, ok := s.state.DDNS[oldID]; ok {
+		_, raw := splitInstanceKey(newID)
+		c.InstanceID = raw
 		s.state.DDNS[newID] = c
 		delete(s.state.DDNS, oldID)
 		_ = s.saveLocked()
@@ -1722,7 +1891,7 @@ func (s *Store) AdoptReplacementAsKey(keyID string) (map[string]any, error) {
 			label += "（替代）"
 		}
 		nk := Key{
-			ID: newID(), OwnerID: k.OwnerID, Label: label,
+			ID: newID(), OwnerID: k.OwnerID, Provider: k.Provider, Label: label,
 			Enc:       encrypt(token, s.encKey),
 			CreatedAt: time.Now().UnixMilli(),
 		}
