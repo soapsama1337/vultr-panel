@@ -92,7 +92,7 @@ function CreateInstanceModal() {
   const plans = options?.plans || []
   // 套餐/系统镜像等选项数据未就绪（或提交中）时锁定全部输入，避免对着空下拉误操作
   const locked = busy || !options
-  const osGroupsList = osGroups((options?.os || []) as { id: number; name: string; family: string }[])
+  const osGroupsList = osGroups((options?.os || []) as { id: string; name: string; family: string }[])
 
   const submit = async () => {
     if (busy) return
@@ -103,7 +103,7 @@ function CreateInstanceModal() {
     if (!label.trim()) { pushToast('请填写实例标签', true); return }
     setBusy(true)
     try {
-      const d = await api<{ taskId: string }>('POST', '/api/instances/create', {
+      const d = await api<{ taskId: string }>('POST', '/api/account/instances', {
         keyId, region, plan, os_id: Number(os), label: label.trim(), hostname: hostname.trim(),
         user_data: userData.trim() || undefined, password: customPw ? (password.trim() || undefined) : undefined, saveScript: savescript, enable_ipv6: ipv6,
       })

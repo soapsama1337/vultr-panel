@@ -36,7 +36,7 @@ function familyLabel(f: string): string {
   return OS_FAMILY_ZH[f] || (f.charAt(0).toUpperCase() + f.slice(1))
 }
 
-export interface OsOption { id: number; name: string; family: string }
+export interface OsOption { id: string; name: string; family: string }
 export interface OsGroup { family: string; items: OsOption[] }
 
 export function osGroups(list: OsOption[] = [], includeNonOS = false): OsGroup[] {
@@ -61,7 +61,7 @@ export const CONTINENT_ZH: Record<string, string> = {
   Australia: '大洋洲', Oceania: '大洋洲',
 }
 
-export function promoDaysLeft(expireAt?: string | null): number | null {
+export function promoDaysLeft(expireAt?: number | null): number | null {
   if (!expireAt) return null
   const days = Math.ceil((new Date(expireAt).getTime() - Date.now()) / 86400000)
   return days < 0 ? 0 : days

@@ -14,7 +14,8 @@ export interface Key {
   invalidated?: boolean
   pendingReplace?: boolean
   hasReplacement?: boolean
-  promoExpireAt?: string | null
+  // 后端 PromoExpireAt 是 UnixMilli 毫秒时间戳（0/缺省 = 未设置）
+  promoExpireAt?: number | null
   promoTotal?: number
   promoSpent?: number
 }
@@ -52,7 +53,8 @@ export interface Instance {
 
 export interface OptionPlan { id: string; vcpu: number; ram: number; disk: number; price: number; locations: string[] }
 export interface OptionRegion { id: string; city?: string; country?: string; continent?: string }
-export interface OptionOs { id: number; name: string; family: string }
+// 后端 OSOption.id 是字符串化的数字（"2625"）
+export interface OptionOs { id: string; name: string; family: string }
 export interface Options {
   plans: OptionPlan[]
   regions: OptionRegion[]
@@ -64,14 +66,15 @@ export interface Task {
   id: string
   label: string
   state: string
-  createdAt: string
+  // 后端 createdAt 是 UnixMilli 毫秒时间戳
+  createdAt: number
   steps?: TaskStep[]
   error?: string
   ip?: string
   sshCommand?: string
 }
 
-export interface EventItem { id?: string; message: string; at: string; type: string; level: string }
+export interface EventItem { id?: string; message: string; at: number; type: string; level: string }
 
 export interface Group { id: string; name: string }
 export interface User {
@@ -109,7 +112,7 @@ export interface SelfHealConfig {
   lastError?: string
   failCount?: number
   rebuildsToday?: number
-  lastCheckAt?: string
+  lastCheckAt?: number
 }
 
 export interface DdnsConfig {
@@ -121,5 +124,5 @@ export interface DdnsConfig {
   proxied?: boolean
   lastStatus?: string
   lastError?: string
-  lastSyncAt?: string
+  lastSyncAt?: number
 }

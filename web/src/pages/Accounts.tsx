@@ -8,7 +8,7 @@ import type { Health, Key } from '../lib/types'
 function healthPill(h?: Health) {
   if (!h) return <Pill>{'—'}</Pill>
   if (h.verdict === '可用') return <Pill ok>可用</Pill>
-  if (h.verdict === '额度不足') return <Pill warn>额度不足</Pill>
+  if (h.verdict === '欠费') return <Pill warn>欠费</Pill>
   return <Pill bad>{h.verdict}</Pill>
 }
 
