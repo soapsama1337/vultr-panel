@@ -89,6 +89,24 @@ func (m *MockDigitalOcean) handle(w http.ResponseWriter, r *http.Request) {
 		})
 	case path == "/account/keys":
 		writeDOPage(w, "ssh_keys", []map[string]any{{"id": 11, "name": "mock-key"}})
+	case path == "/monitoring/metrics/droplet/bandwidth":
+		// 单位 Mbps；60 秒一个采样点，两个区间 → 积分结果确定可断言
+		direction := r.URL.Query().Get("direction")
+		value := "0.008"
+		if direction == "outbound" {
+			value = "0.016"
+		}
+		writeJSON2(w, 200, map[string]any{"status": "success", "data": map[string]any{
+			"resultType": "matrix",
+			"result": []any{map[string]any{
+				"metric": map[string]any{"direction": direction, "host_id": r.URL.Query().Get("host_id"), "interface": "public"},
+				"values": []any{
+					[]any{float64(1000), value},
+					[]any{float64(1060), value},
+					[]any{float64(1120), value},
+				},
+			}},
+		}})
 	case path == "/droplets":
 		switch r.Method {
 		case "GET":

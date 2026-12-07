@@ -421,6 +421,7 @@ func (s *Server) Router() http.Handler {
 	mux.HandleFunc("GET /api/instances", s.auth("view", s.handleListInstances))
 	mux.HandleFunc("POST /api/instances/refresh", s.auth("view", s.handleRefreshInstances))
 	mux.HandleFunc("GET /api/instances/{id}/status", s.auth("view", s.handleInstanceStatus))
+	mux.HandleFunc("GET /api/instances/{id}/bandwidth", s.auth("view", s.handleInstanceBandwidth))
 	mux.HandleFunc("POST /api/instances/{id}/start", s.auth("power", s.handlePower("start", "开机")))
 	mux.HandleFunc("POST /api/instances/{id}/halt", s.auth("power", s.handlePower("halt", "关机")))
 	mux.HandleFunc("POST /api/instances/{id}/reboot", s.auth("power", s.handlePower("reboot", "重启")))
@@ -881,6 +882,39 @@ func (s *Server) handleInstanceStatus(w http.ResponseWriter, r *http.Request) {
 		return &si
 	}(), keyID, "", s.cfg.SSHPort)
 	writeJSON(w, 200, public)
+}
+
+// handleInstanceBandwidth 返回实例本月已用流量（字节）。
+// 流量是厂商可选能力：模块未实现 BandwidthReader 时返回明确错误。
+func (s *Server) handleInstanceBandwidth(w http.ResponseWriter, r *http.Request) {
+	user := userFromCtx(r.Context())
+	keyID, providerID, inst, err := s.resolveInstance(user, r.PathValue("id"))
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	module, token, err := s.moduleFor(keyID)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	reader, ok := module.(provider.BandwidthReader)
+	if !ok {
+		fail(w, 400, provider.ErrNotSupported.Error())
+		return
+	}
+	bw, err := reader.Bandwidth(r.Context(), token, inst.ID)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"provider": providerID,
+		"in":       bw.In,
+		"out":      bw.Out,
+		"total":    bw.In + bw.Out,
+		"limit":    bw.Limit,
+	})
 }
 
 func (s *Server) handlePower(action, label string) http.HandlerFunc {

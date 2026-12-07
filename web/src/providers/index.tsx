@@ -51,7 +51,7 @@ export const PROVIDERS: ProviderModule[] = [
     name: 'DigitalOcean',
     short: 'DO',
     color: '#0080ff',
-    apiKeyHint: 'DigitalOcean 后台 API → Tokens 创建 Personal Access Token（读写 Droplet 权限）',
+    apiKeyHint: 'DigitalOcean 后台 API → Tokens 创建 Personal Access Token（Droplet 读写 + Monitoring 读权限，流量查询需要）',
     apiKeyPlaceholder: 'DigitalOcean Personal Access Token',
     passwordHint: 'DigitalOcean 不回显 root 密码，请用 SSH Key 或 user_data 注入',
     scriptHint: 'cloud-init user_data，创建时注入',

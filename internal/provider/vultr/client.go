@@ -221,6 +221,26 @@ func (c *Client) GetInstance(id string) (map[string]any, error) {
 	return data, nil
 }
 
+// InstanceBandwidth 读取实例当前计费周期的按日流量并汇总（字节）。
+// Vultr API: GET /v2/instances/{id}/bandwidth
+// → {"bandwidth":{"2020-07-25":{"incoming_bytes":1,"outgoing_bytes":2},...}}
+func (c *Client) InstanceBandwidth(id string) (in, out int64, err error) {
+	data, err := c.request("GET", "/instances/"+url.PathEscape(id)+"/bandwidth", nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	bw, _ := data["bandwidth"].(map[string]any)
+	for _, v := range bw {
+		day, ok := v.(map[string]any)
+		if !ok {
+			continue
+		}
+		in += int64(numFloat(day["incoming_bytes"]))
+		out += int64(numFloat(day["outgoing_bytes"]))
+	}
+	return in, out, nil
+}
+
 // GetUserData 读取实例已部署的 user_data（base64 编码），返回解码后的明文。
 // Vultr API: GET /v2/instances/{id}/user-data → {"user_data":{"data":"<base64>"}}
 func (c *Client) GetUserData(id string) (string, error) {

@@ -189,6 +189,61 @@ func (c *Client) DeleteDroplet(id string) error {
 	return err
 }
 
+// DropletBandwidth 汇总某方向在时间窗内的公网/私网流量（字节）。
+// DigitalOcean 监控指标的单位是 Mbps（兆比特每秒），按相邻采样点的时间差积分。
+// iface 取 public/private，direction 取 inbound/outbound。
+func (c *Client) DropletBandwidth(id, iface, direction string, start, end int64) (int64, error) {
+	q := url.Values{}
+	q.Set("host_id", id)
+	q.Set("interface", iface)
+	q.Set("direction", direction)
+	q.Set("start", strconv.FormatInt(start, 10))
+	q.Set("end", strconv.FormatInt(end, 10))
+	data, err := c.request("GET", "/monitoring/metrics/droplet/bandwidth?"+q.Encode(), nil)
+	if err != nil {
+		return 0, err
+	}
+	d, _ := data["data"].(map[string]any)
+	results, _ := d["result"].([]any)
+	var mbit float64
+	for _, item := range results {
+		r, _ := item.(map[string]any)
+		values, _ := r["values"].([]any)
+		for i, v := range values {
+			pair, _ := v.([]any)
+			if len(pair) < 2 || i+1 >= len(values) {
+				continue
+			}
+			ts, ok := pair[0].(float64)
+			if !ok {
+				continue
+			}
+			next, _ := values[i+1].([]any)
+			if len(next) < 2 {
+				continue
+			}
+			nts, ok := next[0].(float64)
+			if !ok || nts <= ts {
+				continue
+			}
+			mbit += metricFloat(pair[1]) * (nts - ts)
+		}
+	}
+	// Mbps × 秒 = 兆比特；÷8 得到字节（1 Mbps = 1e6 bit/s）。
+	return int64(mbit * 1_000_000 / 8), nil
+}
+
+func metricFloat(v any) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case string:
+		f, _ := strconv.ParseFloat(n, 64)
+		return f
+	}
+	return 0
+}
+
 // DoAction 执行一个 action（power_on, power_off, reboot 等）。
 // 返回 action 对象；调用方需轮询 action 状态。
 func (c *Client) DoAction(id string, actionType string) (map[string]any, error) {

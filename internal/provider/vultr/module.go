@@ -109,6 +109,24 @@ func (m *Module) GetInstance(_ context.Context, token, id string) (provider.Inst
 	return fromVultr(NormalizeInstance(raw)), nil
 }
 
+// Bandwidth 查询实例当前计费周期的网络流量（字节）与配额。
+// 配额来自实例的 allowed_bandwidth（GB，按 GiB 换算成字节）；读取失败时
+// 只返回用量，不影响流量展示。
+func (m *Module) Bandwidth(_ context.Context, token, id string) (provider.Bandwidth, error) {
+	c := m.client(token)
+	in, out, err := c.InstanceBandwidth(id)
+	if err != nil {
+		return provider.Bandwidth{}, err
+	}
+	limit := int64(0)
+	if inst, err := c.GetInstance(id); err == nil {
+		if gb := numFloat(inst["allowed_bandwidth"]); gb > 0 {
+			limit = int64(gb * (1 << 30))
+		}
+	}
+	return provider.Bandwidth{In: in, Out: out, Limit: limit}, nil
+}
+
 func (m *Module) Start(_ context.Context, token, id string) error {
 	return m.client(token).Start(id)
 }
@@ -468,3 +486,4 @@ func contains(list []string, want string) bool {
 
 var _ provider.Module = (*Module)(nil)
 var _ provider.RefreshHook = (*Module)(nil)
+var _ provider.BandwidthReader = (*Module)(nil)

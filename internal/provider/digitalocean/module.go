@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"vultr-panel/internal/provider"
 )
@@ -78,6 +79,24 @@ func (m *Module) GetInstance(_ context.Context, token, id string) (provider.Inst
 		return provider.Instance{}, err
 	}
 	return fromDO(NormalizeInstance(raw)), nil
+}
+
+// Bandwidth 汇总实例本计费月的公网入/出流量（字节）。
+// DigitalOcean 没有实例流量汇总端点，用 Monitoring 指标（Mbps）积分；
+// API Token 需要 monitoring:read 权限，未开启监控时返回错误。
+func (m *Module) Bandwidth(_ context.Context, token, id string) (provider.Bandwidth, error) {
+	now := time.Now().UTC()
+	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	c := m.client(token)
+	in, err := c.DropletBandwidth(id, "public", "inbound", start.Unix(), now.Unix())
+	if err != nil {
+		return provider.Bandwidth{}, err
+	}
+	out, err := c.DropletBandwidth(id, "public", "outbound", start.Unix(), now.Unix())
+	if err != nil {
+		return provider.Bandwidth{}, err
+	}
+	return provider.Bandwidth{In: in, Out: out}, nil
 }
 
 func (m *Module) Start(_ context.Context, token, id string) error {
@@ -299,3 +318,4 @@ func numFloat(v any) float64 {
 }
 
 var _ provider.Module = (*Module)(nil)
+var _ provider.BandwidthReader = (*Module)(nil)

@@ -1,10 +1,10 @@
-import React, { useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { useApp } from '../store'
 import { api } from '../lib/api'
 import { Button, Input, Pill, Select, Stat } from '../components/ui'
-import { regionLabel } from '../lib/format'
+import { formatBytes, formatGB, regionLabel } from '../lib/format'
 import { providerOf } from '../providers'
-import type { Instance } from '../lib/types'
+import type { Instance, InstanceBandwidth } from '../lib/types'
 
 function isRunning(i: Instance) {
   const s = (i.status || '').toLowerCase()
@@ -45,7 +45,7 @@ function SkeletonTable() {
     <table>
       <thead>
         <tr>
-          <th style={{ width: '24%' }}>实例</th><th>状态</th><th>地区</th><th>套餐</th><th>系统</th><th>公网 IP</th>
+          <th style={{ width: '24%' }}>实例</th><th>状态</th><th>地区</th><th>套餐</th><th>系统</th><th>公网 IP</th><th>本月流量</th>
           <th style={{ textAlign: 'right' }}>操作</th>
         </tr>
       </thead>
@@ -58,11 +58,98 @@ function SkeletonTable() {
             <td><div className="sk" style={{ width: 90 }} /></td>
             <td><div className="sk" style={{ width: 120 }} /></td>
             <td><div className="sk" style={{ width: 130 }} /></td>
+            <td><div className="sk" style={{ width: 90 }} /></td>
             <td style={{ textAlign: 'right' }}><div className="sk" style={{ width: 200 }} /></td>
           </tr>
         ))}
       </tbody>
     </table>
+  )
+}
+
+// 流量查询是行级懒加载：独立接口、10 分钟缓存、最多 3 个并发请求。
+// 不放进实例列表缓存，避免后台每分钟轮询白白消耗厂商 API 配额。
+interface BwState { loading?: boolean; data?: InstanceBandwidth; error?: string }
+const BW_TTL = 10 * 60 * 1000
+const bwCache = new Map<string, { at: number; data?: InstanceBandwidth; error?: string }>()
+let bwActive = 0
+const bwWaiting: (() => void)[] = []
+
+async function fetchBandwidth(id: string, force = false): Promise<InstanceBandwidth> {
+  if (force) bwCache.delete(id)
+  const hit = bwCache.get(id)
+  if (hit && Date.now() - hit.at < BW_TTL) {
+    if (hit.data) return hit.data
+    throw new Error(hit.error || '查询失败')
+  }
+  if (bwActive >= 3) await new Promise<void>((resolve) => bwWaiting.push(resolve))
+  bwActive++
+  try {
+    const data = await api<InstanceBandwidth>('GET', `/api/instances/${encodeURIComponent(id)}/bandwidth`)
+    bwCache.set(id, { at: Date.now(), data })
+    return data
+  } catch (e) {
+    bwCache.set(id, { at: Date.now(), error: (e as Error).message })
+    throw e
+  } finally {
+    bwActive--
+    bwWaiting.shift()?.()
+  }
+}
+
+function BandwidthCell({ id }: { id: string }) {
+  const [state, setState] = useState<BwState>(() => {
+    const hit = bwCache.get(id)
+    if (hit && Date.now() - hit.at < BW_TTL) {
+      return hit.data ? { data: hit.data } : { error: hit.error || '查询失败' }
+    }
+    return { loading: true }
+  })
+  const load = useCallback(async (force = false) => {
+    setState({ loading: true })
+    try {
+      setState({ data: await fetchBandwidth(id, force) })
+    } catch (e) {
+      setState({ error: (e as Error).message })
+    }
+  }, [id])
+  useEffect(() => {
+    const hit = bwCache.get(id)
+    if (hit && Date.now() - hit.at < BW_TTL) return
+    void load()
+  }, [id, load])
+
+  if (state.loading) return <span className="cell-sub">查询中…</span>
+  if (state.error || !state.data) {
+    return (
+      <span className="cell-sub" style={{ cursor: 'pointer' }} title={state.error} onClick={() => load(true)}>
+        不可用 ↻
+      </span>
+    )
+  }
+  const d = state.data
+  const pct = d.limit && d.limit > 0 ? Math.min(100, (d.total / d.limit) * 100) : 0
+  const barColor = pct >= 90 ? 'var(--danger)' : pct >= 75 ? 'var(--warn)' : 'var(--accent)'
+  return (
+    <div
+      title={`入 ${formatBytes(d.in)} · 出 ${formatBytes(d.out)}${d.limit ? ` · 配额 ${formatGB(d.limit)}` : ''}`}
+      style={{ whiteSpace: 'nowrap' }}
+    >
+      {d.limit ? (
+        <>
+          <div className="mono">{formatGB(d.total)} / {formatGB(d.limit)}</div>
+          <div style={{ height: 4, width: 90, background: 'var(--line)', borderRadius: 2, margin: '4px 0' }}>
+            <div style={{ height: '100%', width: `${pct}%`, background: barColor, borderRadius: 2 }} />
+          </div>
+          <div className="cell-sub">入 {formatGB(d.in)} · 出 {formatGB(d.out)}</div>
+        </>
+      ) : (
+        <>
+          <div className="mono">{formatBytes(d.total)}</div>
+          <div className="cell-sub">入 {formatBytes(d.in)} · 出 {formatBytes(d.out)}</div>
+        </>
+      )}
+    </div>
   )
 }
 
@@ -72,7 +159,7 @@ function InstanceTable({ rows }: { rows: Instance[] }) {
     <table>
       <thead>
         <tr>
-          <th style={{ width: '24%' }}>实例</th><th>状态</th><th>地区</th><th>套餐</th><th>系统</th><th>公网 IP</th>
+          <th style={{ width: '24%' }}>实例</th><th>状态</th><th>地区</th><th>套餐</th><th>系统</th><th>公网 IP</th><th>本月流量</th>
           <th style={{ textAlign: 'right' }}>操作</th>
         </tr>
       </thead>
@@ -97,6 +184,7 @@ function InstanceTable({ rows }: { rows: Instance[] }) {
             </td>
             <td>{i.os}</td>
             <td className="mono" style={{ whiteSpace: 'nowrap' }}>{i.mainIp || '—'}</td>
+            <td><BandwidthCell id={i.id} /></td>
             <td>
               <div className="row-actions">
                 <Button variant="sm" onClick={() => powerAction('start', i.id)}>开机</Button>

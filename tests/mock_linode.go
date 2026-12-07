@@ -197,6 +197,10 @@ func (m *MockLinode) handle(w http.ResponseWriter, r *http.Request) {
 				"weblish_url":  "wss://lish.example.com/websocket/lish/token",
 				"ws_protocols": []string{"binary"},
 			})
+		case "transfer":
+			writeJSON2(w, 200, map[string]any{
+				"bytes_in": float64(123456), "bytes_out": float64(234567), "bytes_total": float64(358023),
+			})
 		default:
 			writeJSON2(w, 404, map[string]any{"errors": []map[string]any{{"reason": "Not found"}}})
 		}

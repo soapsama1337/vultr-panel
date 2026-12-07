@@ -32,6 +32,7 @@
 - [x] 创建实例，异步任务轮询到就绪
 - [x] 地区、套餐、系统镜像从官方 API 动态拉取，中文地区按大洲分组
 - [x] 实例搜索、状态筛选、预估月费用
+- [x] 实例流量：列表里查看每台实例本月已用入/出流量（Vultr / Linode / DigitalOcean，按需查询）
 - [x] 账号可用性检测：凭证有效性、可用额度、开机权限（acls）
 - [x] 被墙自愈：TCP/HTTP 探测（第三方 API），连续失败自动删机重建换 IP，带每日上限
 - [x] 账号替换：赠金消耗完 / 赠金过期（billing history 自动推算）/ 凭证失效时实例自动迁移到替代 Token 账号，原 Token 立即作废
@@ -323,6 +324,16 @@ API 拉取失败的那一轮不动手（绝不基于陈旧数据误重建）。�
 
 赠金剩余金额：Vultr API 不返回赠金余额，面板按「实例月费 × 时长」自估——账号行显示「预估赠金剩余 $X / $总额」，监测循环每小时折算一次消耗，剩余低于阈值或耗尽时推送告警。口径是估算（套餐价 × 运行时长，不含实际账单差异），趋势参考足够，精确余额需查 Vultr 后台。
 
+## 实例流量
+
+实例列表的「本月流量」列按需查询（10 分钟缓存，不参与后台轮询）：
+
+- **Vultr**：`GET /v2/instances/{id}/bandwidth` 按日返回入/出字节，面板汇总当前计费周期；同时读取实例的 `allowed_bandwidth` 配额，列表显示「已用 / 配额」进度条。
+- **Linode**：`GET /v4/linode/instances/{id}/transfer` 返回本月 `bytes_in/bytes_out`。
+- **DigitalOcean**：没有实例流量汇总端点，改用 Monitoring 指标 `GET /v2/monitoring/metrics/droplet/bandwidth`（单位 Mbps，按采样间隔积分）。API Token 需要 `monitoring:read` 权限，且账号需开启 Monitoring；取不到时该格显示「不可用」，点一下可重试。
+
+流量查询失败不影响实例列表与其他操作。
+
 ## Vultr 的坑
 
 1. **关机不停计费**。`halt` 之后照样扣钱，只有 `DELETE /v2/instances/{id}` 才停。
@@ -353,6 +364,7 @@ PUT    /api/tg                        保存通知配置（botToken 留空 = 保
 GET    /api/instances               读缓存，按账号分组
 POST   /api/instances/refresh       重新拉取
 GET    /api/instances/:id/status    实时状态
+GET    /api/instances/:id/bandwidth 本月已用流量（字节，按厂商汇总入/出；Vultr 带配额 limit）
 POST   /api/instances/:id/start|halt|reboot
 DELETE /api/instances/:id           删除（停止计费）
 POST   /api/instances/:id/rebuild   删机重建

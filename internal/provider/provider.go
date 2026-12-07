@@ -61,6 +61,14 @@ type Instance struct {
 	MonthlyCost     float64  `json:"monthlyCost"`
 }
 
+// Bandwidth 是实例在一个计费周期内的网络流量用量（字节）。
+// In/Out 分别对应入站/出站，总和由调用方相加；Limit 是周期配额，0 表示未知。
+type Bandwidth struct {
+	In    int64 `json:"in"`
+	Out   int64 `json:"out"`
+	Limit int64 `json:"limit"`
+}
+
 // Running 表示实例已就绪并运行。
 func (i Instance) Running() bool {
 	return i.PowerStatus == "running" && i.MainIP != ""
@@ -212,6 +220,12 @@ type Module interface {
 // （例如给新实例挂上默认防火墙）。核心只做类型断言，模块不实现也没关系。
 type RefreshHook interface {
 	AfterRefresh(ctx context.Context, token string, instances []Instance) []Instance
+}
+
+// BandwidthReader 是可选接口：模块能查询单个实例的流量用量时实现。
+// 核心只做类型断言；不实现（或返回 ErrNotSupported）时前端显示为不可用。
+type BandwidthReader interface {
+	Bandwidth(ctx context.Context, token, id string) (Bandwidth, error)
 }
 
 // Registry 是按注册顺序保存模块的注册表。

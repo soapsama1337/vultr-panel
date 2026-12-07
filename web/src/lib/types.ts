@@ -54,6 +54,16 @@ export interface Instance {
   sshCommand?: string
 }
 
+// 实例本月已用流量（字节）。in/out 为入站/出站，total 是两者之和；
+// limit 是周期配额（0/缺省 = 未知，前端不显示进度）。
+export interface InstanceBandwidth {
+  provider?: string
+  in: number
+  out: number
+  total: number
+  limit?: number
+}
+
 export interface OptionPlan { id: string; vcpu: number; ram: number; disk: number; price: number; locations: string[] }
 export interface OptionRegion { id: string; city?: string; country?: string; continent?: string }
 // 后端 OSOption.id 是字符串化的数字（"2625"）

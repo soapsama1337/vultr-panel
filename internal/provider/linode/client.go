@@ -82,6 +82,13 @@ func (c *Client) GetInstanceIPs(ctx context.Context, id int) (InstanceIPs, error
 	return ips, err
 }
 
+// GetInstanceTransfer returns this month's network transfer usage for an instance.
+func (c *Client) GetInstanceTransfer(ctx context.Context, id int) (Transfer, error) {
+	var tr Transfer
+	err := c.do(ctx, http.MethodGet, "/linode/instances/"+strconv.Itoa(id)+"/transfer", nil, &tr)
+	return tr, err
+}
+
 // do performs one request, decoding a successful JSON response into out.
 // out may be nil for actions with no response body (POST boot/shutdown/reboot).
 func (c *Client) do(ctx context.Context, method, path string, body io.Reader, out any) error {

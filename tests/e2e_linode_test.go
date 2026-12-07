@@ -99,6 +99,12 @@ func TestLinodeProviderEndToEnd(t *testing.T) {
 		t.Fatalf("实例缺少 Linode 标识: %v", inst)
 	}
 
+	// 6.5 实例流量查询（Linode 本月 transfer）
+	bw := h.call("GET", "/api/instances/"+instanceID+"/bandwidth", nil)
+	if int64num(bw["in"]) != 123456 || int64num(bw["out"]) != 234567 {
+		t.Errorf("Linode 实例流量查询失败: %v", bw)
+	}
+
 	// 7) 初始 root 密码已加密保存并可读回
 	pw := h.call("GET", "/api/instances/"+instanceID+"/password", nil)
 	if pw["password"] != "TestPass123!" {

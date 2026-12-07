@@ -39,6 +39,14 @@ type Instance struct {
 	Updated string   `json:"updated"`
 }
 
+// Transfer mirrors GET /v4/linode/instances/{id}/transfer:
+// this month's network transfer usage in bytes.
+type Transfer struct {
+	BytesIn    int64 `json:"bytes_in"`
+	BytesOut   int64 `json:"bytes_out"`
+	BytesTotal int64 `json:"bytes_total"`
+}
+
 // CreateOptions is the subset of POST /v4/linode/instances used by the panel.
 // Requires at least one of RootPass / AuthorizedKeys for authentication.
 type CreateOptions struct {

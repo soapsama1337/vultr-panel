@@ -66,3 +66,25 @@ export function promoDaysLeft(expireAt?: number | null): number | null {
   const days = Math.ceil((new Date(expireAt).getTime() - Date.now()) / 86400000)
   return days < 0 ? 0 : days
 }
+
+// formatBytes 把字节数格式化成可读单位（1024 进制）。
+export function formatBytes(n?: number): string {
+  if (n == null || !isFinite(n) || n <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
+  let v = n
+  let i = 0
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024
+    i++
+  }
+  const digits = v >= 100 ? 0 : v >= 10 ? 1 : 2
+  return `${v.toFixed(digits)} ${units[i]}`
+}
+
+// formatGB 固定用 G（GiB）显示，便于「已用/配额」对比。
+export function formatGB(n?: number): string {
+  if (n == null || !isFinite(n) || n <= 0) return '0G'
+  const g = n / 1024 ** 3
+  const digits = g >= 100 ? 0 : g >= 10 ? 1 : 2
+  return `${g.toFixed(digits)}G`
+}

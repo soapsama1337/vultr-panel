@@ -66,6 +66,13 @@ func TestDigitalOceanProviderEndToEnd(t *testing.T) {
 		t.Errorf("SSH 命令缺失: %v", inst["sshCommand"])
 	}
 
+	// 6.5 实例流量查询：DO 监控指标单位 Mbps，按 60s 采样间隔积分
+	// inbound 0.008 Mbps × 120s ÷ 8 × 1e6 = 120000 字节；outbound 翻倍
+	bw := h.call("GET", "/api/instances/"+instanceID+"/bandwidth", nil)
+	if int64num(bw["in"]) != 120000 || int64num(bw["out"]) != 240000 {
+		t.Errorf("DigitalOcean 实例流量查询失败: %v", bw)
+	}
+
 	h.call("POST", "/api/instances/"+instanceID+"/halt", nil)
 	h.call("POST", "/api/instances/"+instanceID+"/start", nil)
 	h.call("POST", "/api/instances/"+instanceID+"/reboot", nil)

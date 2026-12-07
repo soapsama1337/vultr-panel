@@ -79,6 +79,16 @@ func TestE2E(t *testing.T) {
 		t.Errorf("默认启用 IPv6 失败: %v", items[0])
 	}
 
+	// 7.6 实例流量查询（provider 可选接口）：按日数据汇总
+	bw := h.call("GET", "/api/instances/"+id1+"/bandwidth", nil)
+	if int64num(bw["in"]) != 1_500_000 || int64num(bw["out"]) != 2_500_000 || int64num(bw["total"]) != 4_000_000 {
+		t.Errorf("实例流量查询失败: %v", bw)
+	}
+	// 配额来自实例 allowed_bandwidth（GB → 字节）
+	if int64num(bw["limit"]) != int64(2048)*(1<<30) {
+		t.Errorf("实例流量配额不对: %v", bw)
+	}
+
 	// 8. 初始密码已加密保存
 	if hasPwd, _ := items[0].(map[string]any)["hasPassword"].(bool); !hasPwd {
 		t.Errorf("初始密码已加密保存失败: %v", items[0])

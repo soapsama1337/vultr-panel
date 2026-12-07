@@ -104,6 +104,19 @@ func (m *Module) GetInstance(ctx context.Context, token, id string) (provider.In
 	return fromLinode(in), nil
 }
 
+// Bandwidth 查询实例本月的网络流量（字节）。
+func (m *Module) Bandwidth(ctx context.Context, token, id string) (provider.Bandwidth, error) {
+	n, err := parseID(id)
+	if err != nil {
+		return provider.Bandwidth{}, err
+	}
+	tr, err := m.client(token).GetInstanceTransfer(ctx, n)
+	if err != nil {
+		return provider.Bandwidth{}, err
+	}
+	return provider.Bandwidth{In: tr.BytesIn, Out: tr.BytesOut}, nil
+}
+
 func (m *Module) Start(ctx context.Context, token, id string) error {
 	n, err := parseID(id)
 	if err != nil {
@@ -345,3 +358,4 @@ func randomPassword() string {
 }
 
 var _ provider.Module = (*Module)(nil)
+var _ provider.BandwidthReader = (*Module)(nil)

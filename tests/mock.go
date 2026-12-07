@@ -165,6 +165,20 @@ func (m *MockVultr) handle(w http.ResponseWriter, r *http.Request) {
 			writeJSON2(w, 202, map[string]any{"instance": inst})
 		}
 	default:
+		// /instances/{id}/bandwidth → 按日流量（字节）
+		if strings.HasSuffix(path, "/bandwidth") && r.Method == "GET" {
+			id := strings.TrimSuffix(path, "/bandwidth")
+			id = strings.TrimPrefix(id, "/instances/")
+			if _, exists := instances[id]; !exists {
+				writeJSON2(w, 404, map[string]string{"error": "Instance not found"})
+				return
+			}
+			writeJSON2(w, 200, map[string]any{"bandwidth": map[string]any{
+				"2026-12-01": map[string]any{"incoming_bytes": 1_000_000, "outgoing_bytes": 2_000_000},
+				"2026-12-02": map[string]any{"incoming_bytes": 500_000, "outgoing_bytes": 500_000},
+			}})
+			return
+		}
 		// /instances/{id}/user-data → 返回 base64 编码的 user_data
 		if strings.HasSuffix(path, "/user-data") && r.Method == "GET" {
 			id := strings.TrimSuffix(path, "/user-data")
@@ -294,6 +308,7 @@ func (m *MockVultr) makeInstance(payload map[string]any, pending bool) map[strin
 		"ram":               2048,
 		"disk":              55,
 		"vcpu_count":        1,
+		"allowed_bandwidth": 2048,
 		"region":            region,
 		"plan":              plan,
 		"label":             label,
