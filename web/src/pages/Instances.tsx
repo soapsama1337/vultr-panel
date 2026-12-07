@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { useApp } from '../store'
 import { api } from '../lib/api'
-import { Button, Input, Pill, Select, Stat } from '../components/ui'
+import { Button, Input, Menu, Pill, Select, Stat } from '../components/ui'
 import { formatBytes, formatGB, osLabel, regionLabel } from '../lib/format'
 import { providerOf } from '../providers'
 import type { Instance, InstanceBandwidth, Options } from '../lib/types'
@@ -80,7 +80,7 @@ function SkeletonTable() {
             <td><div className="sk" style={{ width: 120 }} /></td>
             <td><div className="sk" style={{ width: 130 }} /></td>
             <td><div className="sk" style={{ width: 90 }} /></td>
-            <td style={{ textAlign: 'right' }}><div className="sk" style={{ width: 200 }} /></td>
+            <td style={{ textAlign: 'right' }}><div className="sk" style={{ width: 56, marginLeft: 'auto' }} /></td>
           </tr>
         ))}
       </tbody>
@@ -225,13 +225,13 @@ function InstanceTable({ rows }: { rows: Instance[] }) {
             </td>
             <td><BandwidthCell id={i.id} /></td>
             <td>
-              <div className="row-actions">
-                <Button variant="sm" onClick={() => powerAction('start', i.id)}>开机</Button>
-                <Button variant="sm" onClick={() => powerAction('halt', i.id)}>关机</Button>
-                <Button variant="sm" onClick={() => powerAction('reboot', i.id)}>重启</Button>
-                <Button variant="sm" onClick={() => openModal('manage', { id: i.id })}>管理</Button>
-                <Button variant="sm" onClick={() => askDelete(i)}>删除</Button>
-              </div>
+              <Menu items={[
+                { label: '开机', onSelect: () => powerAction('start', i.id) },
+                { label: '关机', onSelect: () => powerAction('halt', i.id) },
+                { label: '重启', onSelect: () => powerAction('reboot', i.id) },
+                { label: '管理', onSelect: () => openModal('manage', { id: i.id }) },
+                { label: '删除', danger: true, onSelect: () => askDelete(i) },
+              ]} />
             </td>
           </tr>
           )

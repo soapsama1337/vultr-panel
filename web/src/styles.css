@@ -230,6 +230,29 @@ tbody tr:hover .row-actions, tbody tr:focus-within .row-actions { opacity: 1; }
 .dd-item:hover { background: var(--accent-soft); color: var(--accent); }
 .dd-empty { padding: 16px; text-align: center; color: var(--muted); font-size: 14px; }
 
+/* ---------- 行内操作下拉菜单 ---------- */
+.menu { position: relative; display: inline-block; text-align: left; }
+.menu-trigger {
+  padding: 4px 12px; border: 1px solid transparent; border-radius: var(--radius-s);
+  background: transparent; color: var(--muted); font-size: 12px; font-weight: 500;
+  transition: color .14s ease, background .14s ease;
+}
+.menu-trigger:hover, .menu-trigger.open { color: var(--accent); background: var(--accent-soft); }
+.menu-caret { font-size: 10px; opacity: .8; }
+.menu-panel {
+  position: absolute; top: calc(100% + 4px); right: 0; z-index: 30; min-width: 128px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius-s);
+  box-shadow: 0 8px 24px var(--shadow); padding: 4px;
+}
+.menu-item {
+  display: block; width: 100%; text-align: left; background: none; border: none;
+  padding: 8px 12px; border-radius: var(--radius-s); font-size: 13px; color: var(--text);
+  white-space: nowrap; transition: background .12s ease, color .12s ease;
+}
+.menu-item:hover { background: var(--accent-soft); color: var(--accent); }
+.menu-item.danger { color: var(--danger); }
+.menu-item.danger:hover { background: var(--danger-soft); color: var(--danger); }
+
 /* ---------- 弹窗 ---------- */
 .overlay {
   position: fixed; inset: 0; background: var(--overlay-bg);

@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Icons } from './icons'
 
 type ButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
@@ -105,5 +105,46 @@ export function IconBtn({ icon: Icon, onClick, title, danger }: { icon: keyof ty
     <button className="foot-btn" title={title} onClick={onClick} style={danger ? { color: 'var(--danger)' } : undefined}>
       <C size={24} strokeWidth={1.5} color="currentColor" />
     </button>
+  )
+}
+
+export interface MenuItem { label: string; danger?: boolean; onSelect: () => void }
+
+// 行内操作下拉菜单：点击触发按钮展开，点击外部 / Esc / 选中项后关闭。
+export function Menu({ label = '操作', items }: { label?: string; items: MenuItem[] }) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const onDoc = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false) }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
+    document.addEventListener('mousedown', onDoc)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDoc)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+  return (
+    <div className="menu" ref={ref}>
+      <button type="button" className={`menu-trigger${open ? ' open' : ''}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {label} <span className="menu-caret">▾</span>
+      </button>
+      {open && (
+        <div className="menu-panel" role="menu">
+          {items.map((it) => (
+            <button
+              key={it.label}
+              type="button"
+              role="menuitem"
+              className={`menu-item${it.danger ? ' danger' : ''}`}
+              onClick={() => { setOpen(false); it.onSelect() }}
+            >
+              {it.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   )
 }
