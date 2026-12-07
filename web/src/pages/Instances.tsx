@@ -184,7 +184,10 @@ function InstanceTable({ rows }: { rows: Instance[] }) {
               <div className="cell-sub">{i.vcpuCount} vCPU · {i.ram} MB</div>
             </td>
             <td>{i.os}</td>
-            <td className="mono" style={{ whiteSpace: 'nowrap' }}>{i.mainIp || '—'}</td>
+            <td className="mono" style={{ whiteSpace: 'nowrap' }}>
+              <div>{i.mainIp || i.v4 || '—'}</div>
+              {i.v6 && i.v6 !== i.mainIp && <div className="cell-sub">{i.v6}</div>}
+            </td>
             <td><BandwidthCell id={i.id} /></td>
             <td>
               <div className="row-actions">
@@ -230,7 +233,7 @@ export function Instances() {
       if (status === 'stopped' && !isStopped(i)) return false
       if (status === 'pending' && !isPending(i)) return false
       if (!t) return true
-      return [i.label, i.id, i.mainIp, i.region, regionLabel(i.region, i.city, i.country), i.plan, i.os, i.keyLabel, providerOf(i.provider).name]
+      return [i.label, i.id, i.mainIp, i.v4, i.v6, i.region, regionLabel(i.region, i.city, i.country), i.plan, i.os, i.keyLabel, providerOf(i.provider).name]
         .join(' ').toLowerCase().includes(t)
     })
   }, [instances, text, status])

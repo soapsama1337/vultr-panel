@@ -48,6 +48,7 @@ export interface Instance {
   os?: string
   mainIp?: string
   v4?: string
+  v6?: string
   keyId?: string
   keyLabel?: string
   stale?: boolean
