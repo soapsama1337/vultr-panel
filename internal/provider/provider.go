@@ -62,7 +62,8 @@ type Instance struct {
 }
 
 // Bandwidth 是实例在一个计费周期内的网络流量用量（字节）。
-// In/Out 分别对应入站/出站，总和由调用方相加；Limit 是周期配额，0 表示未知。
+// In/Out 分别对应入站/出站，Limit 是厂商返回的周期配额（0 = 未提供）。
+// 计费与超额费用由云厂商处理，面板只做展示。
 type Bandwidth struct {
 	In    int64 `json:"in"`
 	Out   int64 `json:"out"`

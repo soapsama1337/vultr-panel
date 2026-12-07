@@ -32,7 +32,7 @@
 - [x] 创建实例，异步任务轮询到就绪
 - [x] 地区、套餐、系统镜像从官方 API 动态拉取，中文地区按大洲分组
 - [x] 实例搜索、状态筛选、预估月费用
-- [x] 实例流量：列表里查看每台实例本月已用入/出流量（Vultr / Linode / DigitalOcean，按需查询）
+- [x] 实例流量：本月出站（计费）/入站（免费）用量，Vultr 显示配额进度（计费由云厂商处理）
 - [x] 账号可用性检测：凭证有效性、可用额度、开机权限（acls）
 - [x] 被墙自愈：TCP/HTTP 探测（第三方 API），连续失败自动删机重建换 IP，带每日上限
 - [x] 账号替换：赠金消耗完 / 赠金过期（billing history 自动推算）/ 凭证失效时实例自动迁移到替代 Token 账号，原 Token 立即作废
@@ -326,11 +326,11 @@ API 拉取失败的那一轮不动手（绝不基于陈旧数据误重建）。�
 
 ## 实例流量
 
-实例列表的「本月流量」列按需查询（10 分钟缓存，不参与后台轮询）：
+实例列表的「本月流量」列按需查询（10 分钟缓存，不参与后台轮询）。三家厂商都**只对出站流量计费**，入站免费，因此列表把出站（计费）放在主位、入站标为免费。**流量计费与超额费用由各云厂商处理，面板只展示用量/配额，不做本地定价**，实际账单以厂商控制台为准。
 
-- **Vultr**：`GET /v2/instances/{id}/bandwidth` 按日返回入/出字节，面板汇总当前计费周期；同时读取实例的 `allowed_bandwidth` 配额，列表显示「已用 / 配额」进度条。
-- **Linode**：`GET /v4/linode/instances/{id}/transfer` 返回本月 `bytes_in/bytes_out`。
-- **DigitalOcean**：没有实例流量汇总端点，改用 Monitoring 指标 `GET /v2/monitoring/metrics/droplet/bandwidth`（单位 Mbps，按采样间隔积分）。API Token 需要 `monitoring:read` 权限，且账号需开启 Monitoring；取不到时该格显示「不可用」，点一下可重试。
+- **Vultr**：`GET /v2/instances/{id}/bandwidth` 按日返回入/出字节，面板汇总当前计费周期；同时读取实例的 `allowed_bandwidth` 配额，显示「出站 / 配额」进度条。Vultr 的带宽实际按账号全球池结算，单实例进度仅供参考。
+- **Linode**：`GET /v4/linode/instances/{id}/transfer` 返回本月 `bytes_in/bytes_out`。配额与超额由账号级网络池计算，单实例无法准确归因，面板只显示用量。
+- **DigitalOcean**：没有实例流量汇总端点，改用 Monitoring 指标 `GET /v2/monitoring/metrics/droplet/bandwidth`（单位 Mbps，按采样间隔积分）。API Token 需要 `monitoring:read` 权限，且账号需开启 Monitoring；配额同样按账号池计算，取不到时该格显示「不可用」，点一下可重试。
 
 流量查询失败不影响实例列表与其他操作。
 

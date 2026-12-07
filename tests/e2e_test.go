@@ -84,8 +84,8 @@ func TestE2E(t *testing.T) {
 	if int64num(bw["in"]) != 1_500_000 || int64num(bw["out"]) != 2_500_000 || int64num(bw["total"]) != 4_000_000 {
 		t.Errorf("实例流量查询失败: %v", bw)
 	}
-	// 配额来自实例 allowed_bandwidth（GB → 字节）
-	if int64num(bw["limit"]) != int64(2048)*(1<<30) {
+	// 配额来自实例 allowed_bandwidth（GB → 字节，十进制 GB）
+	if int64num(bw["limit"]) != int64(2048)*1_000_000_000 {
 		t.Errorf("实例流量配额不对: %v", bw)
 	}
 

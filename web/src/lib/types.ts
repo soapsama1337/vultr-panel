@@ -55,7 +55,7 @@ export interface Instance {
 }
 
 // 实例本月已用流量（字节）。in/out 为入站/出站，total 是两者之和；
-// limit 是周期配额（0/缺省 = 未知，前端不显示进度）。
+// limit 是厂商返回的周期配额（0/缺省 = 未知）。计费由云厂商处理。
 export interface InstanceBandwidth {
   provider?: string
   in: number

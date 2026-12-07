@@ -81,10 +81,10 @@ export function formatBytes(n?: number): string {
   return `${v.toFixed(digits)} ${units[i]}`
 }
 
-// formatGB 固定用 G（GiB）显示，便于「已用/配额」对比。
+// formatGB 固定用 G 显示（十进制 GB，与云厂商计费口径一致），便于「已用/配额」对比。
 export function formatGB(n?: number): string {
   if (n == null || !isFinite(n) || n <= 0) return '0G'
-  const g = n / 1024 ** 3
-  const digits = g >= 100 ? 0 : g >= 10 ? 1 : 2
+  const g = n / 1e9
+  const digits = g >= 100 ? 0 : g >= 10 ? 1 : g >= 1 ? 2 : 3
   return `${g.toFixed(digits)}G`
 }

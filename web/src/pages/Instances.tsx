@@ -128,25 +128,26 @@ function BandwidthCell({ id }: { id: string }) {
     )
   }
   const d = state.data
-  const pct = d.limit && d.limit > 0 ? Math.min(100, (d.total / d.limit) * 100) : 0
+  // 只有出站流量计费：进度按 out 算，入站只作展示。
+  const pct = d.limit && d.limit > 0 ? Math.min(100, (d.out / d.limit) * 100) : 0
   const barColor = pct >= 90 ? 'var(--danger)' : pct >= 75 ? 'var(--warn)' : 'var(--accent)'
+  const title = d.limit
+    ? `出站（计费） ${formatBytes(d.out)} · 入站（免费） ${formatBytes(d.in)} · 配额 ${formatGB(d.limit)}`
+    : `出站（计费） ${formatBytes(d.out)} · 入站（免费） ${formatBytes(d.in)}`
   return (
-    <div
-      title={`入 ${formatBytes(d.in)} · 出 ${formatBytes(d.out)}${d.limit ? ` · 配额 ${formatGB(d.limit)}` : ''}`}
-      style={{ whiteSpace: 'nowrap' }}
-    >
+    <div title={title} style={{ whiteSpace: 'nowrap' }}>
       {d.limit ? (
         <>
-          <div className="mono">{formatGB(d.total)} / {formatGB(d.limit)}</div>
+          <div className="mono">{formatGB(d.out)} / {formatGB(d.limit)}</div>
           <div style={{ height: 4, width: 90, background: 'var(--line)', borderRadius: 2, margin: '4px 0' }}>
             <div style={{ height: '100%', width: `${pct}%`, background: barColor, borderRadius: 2 }} />
           </div>
-          <div className="cell-sub">入 {formatGB(d.in)} · 出 {formatGB(d.out)}</div>
+          <div className="cell-sub">入 {formatBytes(d.in)}（免费）</div>
         </>
       ) : (
         <>
-          <div className="mono">{formatBytes(d.total)}</div>
-          <div className="cell-sub">入 {formatBytes(d.in)} · 出 {formatBytes(d.out)}</div>
+          <div className="mono">出 {formatBytes(d.out)}</div>
+          <div className="cell-sub">入 {formatBytes(d.in)}（免费）</div>
         </>
       )}
     </div>
