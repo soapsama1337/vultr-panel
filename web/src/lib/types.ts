@@ -26,6 +26,7 @@ export interface Health {
   provider?: string
   verdict: string
   available?: number
+  availableKnown?: boolean
   ok?: boolean
   reason?: string
   balance?: string | number
@@ -39,6 +40,8 @@ export interface Instance {
   provider?: string
   status?: string
   powerStatus?: string
+  /** 后端归一化的电源状态：running / stopped / pending / unknown */
+  state?: string
   region?: string
   city?: string
   country?: string
@@ -49,6 +52,8 @@ export interface Instance {
   vcpuCount?: number
   ram?: number
   os?: string
+  /** 厂商镜像/系统 ID（Vultr 数字、Linode/DigitalOcean slug），查系统名优先用它 */
+  osId?: string
   mainIp?: string
   v4?: string
   v6?: string

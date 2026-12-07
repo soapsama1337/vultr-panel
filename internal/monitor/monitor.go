@@ -318,6 +318,7 @@ func (m *Monitor) AccountStatus(keyID string) map[string]any {
 		out["balance"] = acc.Balance
 		out["pendingCharges"] = acc.PendingCharges
 		out["available"] = acc.Available
+		out["availableKnown"] = acc.AvailableKnown
 		out["credit"] = acc.Credit
 		out["email"] = acc.Email
 		out["name"] = acc.Name
@@ -372,7 +373,11 @@ func mergeVerdict(s map[string]any) map[string]any {
 		return s
 	}
 	available, _ := s["available"].(float64)
-	if available < 0 {
+	availableKnown := true
+	if v, ok := s["availableKnown"].(bool); ok {
+		availableKnown = v
+	}
+	if availableKnown && available < 0 {
 		s["verdict"] = "欠费"
 		s["reason"] = fmt.Sprintf("可用额度 $%.2f，无法新开实例，需先充值", available)
 		return s
@@ -383,7 +388,11 @@ func mergeVerdict(s map[string]any) map[string]any {
 		return s
 	}
 	s["verdict"] = "可用"
-	s["reason"] = fmt.Sprintf("可用额度 $%.2f，具备开机权限", available)
+	if !availableKnown {
+		s["reason"] = "该云厂商不提供余额查询，无法显示可用额度"
+	} else {
+		s["reason"] = fmt.Sprintf("可用额度 $%.2f，具备开机权限", available)
+	}
 	return s
 }
 
@@ -823,8 +832,8 @@ func (m *Monitor) creditTick() {
 				}
 			}
 		}
-		// 1) 可用额度过低
-		if available < cfg.LowCredit && now-k.LastCreditAlertAt > 24*time.Hour.Milliseconds() {
+		// 1) 可用额度过低（厂商不提供余额时跳过，避免把「未知」当成 $0 误报）
+		if acc.AvailableKnown && available < cfg.LowCredit && now-k.LastCreditAlertAt > 24*time.Hour.Milliseconds() {
 			text := fmt.Sprintf("⚠️ 账号「%s」可用额度不足 $%.2f（阈值 $%.2f），即将无法新开实例，请及时处理",
 				label, available, cfg.LowCredit)
 			m.sendTG(text)

@@ -14,13 +14,24 @@ export const REGION_ZH: Record<string, string> = {
   waw: '华沙（波兰）', yto: '多伦多（加拿大）', zrh: '苏黎世（瑞士）',
 }
 
+// countryLabel 统一国家展示：Linode/DigitalOcean 返回 ISO 两位码（us/US），
+// Vultr 返回英文全名。两位码用 Intl 本地化成中文，全名原样保留。
+const regionNames = typeof Intl !== 'undefined' && 'DisplayNames' in Intl
+  ? new Intl.DisplayNames(['zh-CN'], { type: 'region' })
+  : null
+
+function countryLabel(c?: string): string {
+  if (!c) return ''
+  if (c.length === 2 && regionNames) return regionNames.of(c.toUpperCase()) || c
+  return c
+}
+
 export function regionLabel(id?: string, city?: string, country?: string): string {
   if (id && REGION_ZH[id]) return REGION_ZH[id]
-  // Linode 等厂商的 country 是 ISO 两位代码（us/jp/in），且 city 已带国家缩写
-  //（"Newark, NJ"）：再拼一次会出现 "Newark, NJ us"，所以两位代码不再追加。
-  const countryText = country && country.length === 2 ? '' : country
-  const fallback = [city, countryText].filter(Boolean).join(' ')
-  return fallback || id || ''
+  const c = countryLabel(country)
+  // 与 REGION_ZH 的中文格式保持一致：城市（国家）
+  if (city && c) return `${city}（${c}）`
+  return city || c || id || ''
 }
 
 // osLabel 优先用选项里的系统名；镜像已下线（选项里没有）时把镜像 ID

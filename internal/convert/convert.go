@@ -30,7 +30,7 @@ func StoreInstance(p provider.Instance, providerID, keyID, keyLabel string, sshP
 	return store.Instance{
 		ID: p.ID, Label: p.Label, Hostname: p.Hostname,
 		Status: p.Status, PowerStatus: p.PowerStatus, ServerStatus: p.ServerStatus,
-		Region: p.Region, Plan: p.Plan, OS: p.OS, OsID: osIDInt(p.OSID),
+		Region: p.Region, Plan: p.Plan, OS: p.OS, OsID: store.OSID(p.OSID),
 		MainIP: p.MainIP, V4: p.V4, V6: p.V6,
 		VcpuCount: p.VcpuCount, Ram: p.Ram, Disk: p.Disk,
 		Tags: p.Tags, DateCreated: p.DateCreated,
@@ -46,7 +46,7 @@ func ToProvider(x store.Instance) provider.Instance {
 	return provider.Instance{
 		ID: x.ID, Label: x.Label, Hostname: x.Hostname,
 		Status: x.Status, PowerStatus: x.PowerStatus, ServerStatus: x.ServerStatus,
-		Region: x.Region, Plan: x.Plan, OS: x.OS, OSID: fmt.Sprintf("%d", x.OsID),
+		Region: x.Region, Plan: x.Plan, OS: x.OS, OSID: string(x.OsID),
 		MainIP: x.MainIP, V4: x.V4, V6: x.V6,
 		VcpuCount: x.VcpuCount, Ram: x.Ram, Disk: x.Disk,
 		Tags: x.Tags, DateCreated: x.DateCreated,
@@ -63,6 +63,7 @@ func PublicInstance(inst *store.Instance, keyID, keyLabel string, sshPort int) m
 		"status":          inst.Status,
 		"powerStatus":     inst.PowerStatus,
 		"serverStatus":    inst.ServerStatus,
+		"state":           provider.NormalizeState(inst.Status, inst.PowerStatus),
 		"region":          inst.Region,
 		"plan":            inst.Plan,
 		"os":              inst.OS,
@@ -83,10 +84,4 @@ func PublicInstance(inst *store.Instance, keyID, keyLabel string, sshPort int) m
 		"sshCommand":      inst.SSHCommand,
 		"hasPassword":     inst.HasPassword,
 	}
-}
-
-func osIDInt(os string) int {
-	n := 0
-	fmt.Sscanf(os, "%d", &n)
-	return n
 }

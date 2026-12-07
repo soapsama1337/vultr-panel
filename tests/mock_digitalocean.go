@@ -10,6 +10,13 @@ import (
 	"time"
 )
 
+// doImages 是镜像表：slug → 可读名。真实 API 的 name 与 slug 不同，
+// 面板创建/重建必须用 slug。
+var doImages = map[string]string{
+	"ubuntu-24-04-x64": "Ubuntu 24.04 (LTS) x64",
+	"debian-12-x64":    "Debian 12 x64",
+}
+
 // MockDigitalOcean 是本地 DigitalOcean API v2 模拟器（离线测试用）。
 // token 含 BAD → 401。
 type MockDigitalOcean struct {
@@ -84,8 +91,8 @@ func (m *MockDigitalOcean) handle(w http.ResponseWriter, r *http.Request) {
 		})
 	case path == "/images":
 		writeDOPage(w, "images", []map[string]any{
-			{"slug": "ubuntu-24-04-x64", "name": "Ubuntu 24.04 x64", "distribution": "Ubuntu"},
-			{"slug": "debian-12-x64", "name": "Debian 12 x64", "distribution": "Debian"},
+			{"slug": "ubuntu-24-04-x64", "name": doImages["ubuntu-24-04-x64"], "distribution": "Ubuntu"},
+			{"slug": "debian-12-x64", "name": doImages["debian-12-x64"], "distribution": "Debian"},
 		})
 	case path == "/account/keys":
 		writeDOPage(w, "ssh_keys", []map[string]any{{"id": 11, "name": "mock-key"}})
@@ -126,10 +133,16 @@ func (m *MockDigitalOcean) handle(w http.ResponseWriter, r *http.Request) {
 			region, _ := b["region"].(string)
 			size, _ := b["size"].(string)
 			image, _ := b["image"].(string)
+			imgName, ok := doImages[image]
+			if !ok {
+				// 与真实 API 一致：只接受镜像 slug，可读名或未知值一律 422
+				writeJSON2(w, 422, map[string]any{"id": "unprocessable_entity", "message": "You specified an invalid image for Droplet creation."})
+				return
+			}
 			d := map[string]any{
 				"id": float64(id), "name": name, "status": "new",
 				"region": map[string]any{"slug": region}, "size_slug": size,
-				"image":    map[string]any{"slug": image, "name": image},
+				"image":    map[string]any{"slug": image, "name": imgName},
 				"networks": map[string]any{"v4": []any{}, "v6": []any{}},
 				"vcpus":    float64(1), "memory": float64(1024), "disk": float64(25),
 				"tags": b["tags"], "created_at": time.Now().Format(time.RFC3339),

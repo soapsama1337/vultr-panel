@@ -19,7 +19,7 @@ func TestProviderNamespacingMigration(t *testing.T) {
 
 	raw := `{"version":2,"groups":[],"users":[],` +
 		`"keys":[{"id":"k1","ownerId":"u1","label":"old","tail":"1234"}],` +
-		`"caches":{"k1":{"keyId":"k1","instances":[{"id":"inst-1","label":"one"}],"fetchedAt":1}},` +
+		`"caches":{"k1":{"keyId":"k1","instances":[{"id":"inst-1","label":"one","osId":2625},{"id":"inst-2","osId":"linode/debian12"}],"fetchedAt":1}},` +
 		`"options":{"regions":[{"id":"nrt"}],"plans":[],"os":[],"fetchedAt":1},` +
 		`"scripts":{"inst-1":"echo hi"},` +
 		`"passwords":{},` +
@@ -48,6 +48,18 @@ func TestProviderNamespacingMigration(t *testing.T) {
 	}
 	if opts := st.GetOptions("vultr"); opts == nil || len(opts.Regions) != 1 {
 		t.Errorf("旧选项缓存未归到 vultr: %+v", opts)
+	}
+	// 旧缓存的 osId 是 JSON 数字（Vultr），新缓存是字符串（Linode/DO slug）：
+	// 统一类型后两种都必须能读入且不丢值。
+	c := st.GetCache("k1")
+	if c == nil || len(c.Instances) != 2 {
+		t.Fatalf("缓存实例读取失败: %+v", c)
+	}
+	if got := string(c.Instances[0].OsID); got != "2625" {
+		t.Errorf("旧数字 osId 未保留: %q", got)
+	}
+	if got := string(c.Instances[1].OsID); got != "linode/debian12" {
+		t.Errorf("字符串 osId 未保留: %q", got)
 	}
 }
 

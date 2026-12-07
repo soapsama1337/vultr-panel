@@ -68,11 +68,12 @@ func (m *Module) Account(ctx context.Context, token string) (provider.Account, e
 		PendingCharges: acct.BalanceUninvoiced,
 		Credit:         credit,
 		// Linode：balance 是欠款（正数=欠费），赠金可抵扣。
-		Available:    credit - acct.Balance - acct.BalanceUninvoiced,
-		Email:        acct.Email,
-		Name:         acct.Company,
-		CanProvision: true,
-		Promotions:   promos,
+		Available:      credit - acct.Balance - acct.BalanceUninvoiced,
+		AvailableKnown: true,
+		Email:          acct.Email,
+		Name:           acct.Company,
+		CanProvision:   true,
+		Promotions:     promos,
 	}, nil
 }
 
@@ -285,7 +286,11 @@ func (m *Module) Recreate(ctx context.Context, token string, old provider.Instan
 }
 
 func rebuildRequest(old provider.Instance, script, password string, overrides map[string]any) provider.CreateRequest {
-	image := old.Image
+	// OSID 是统一后的镜像标识（缓存往返不丢）；Image/OS 兼容旧数据。
+	image := old.OSID
+	if image == "" {
+		image = old.Image
+	}
 	if image == "" {
 		image = old.OS
 	}

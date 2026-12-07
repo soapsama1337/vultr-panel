@@ -204,7 +204,7 @@ type Instance struct {
 	Region          string   `json:"region"`
 	Plan            string   `json:"plan"`
 	OS              string   `json:"os"`
-	OsID            int      `json:"osId"`
+	OsID            OSID     `json:"osId"`
 	MainIP          string   `json:"mainIp"`
 	V4              string   `json:"v4"`
 	V6              string   `json:"v6"`
@@ -222,6 +222,31 @@ type Instance struct {
 	KeyLabel    string `json:"keyLabel,omitempty"`
 	Provider    string `json:"provider,omitempty"`
 	HasPassword bool   `json:"hasPassword,omitempty"`
+}
+
+// OSID 是厂商侧镜像/系统 ID 的统一表示：
+// Vultr 是数字（"2625"），Linode/DigitalOcean 是字符串 slug
+// （"linode/debian12"、"ubuntu-24-04-x64"）。统一存字符串，
+// 数字 ID 的厂商在模块内自行转换。旧版缓存里是 JSON 数字，
+// UnmarshalJSON 同时接受数字与字符串，升级后不用清缓存。
+type OSID string
+
+func (o *OSID) UnmarshalJSON(b []byte) error {
+	s := strings.TrimSpace(string(b))
+	if s == "" || s == "null" {
+		*o = ""
+		return nil
+	}
+	if s[0] == '"' {
+		var v string
+		if err := json.Unmarshal(b, &v); err != nil {
+			return err
+		}
+		*o = OSID(v)
+		return nil
+	}
+	*o = OSID(s) // 旧数据：JSON 数字，保留原文本
+	return nil
 }
 
 type InstanceCache struct {

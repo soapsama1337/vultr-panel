@@ -519,7 +519,7 @@ func PublicInstance(inst Instance, keyID, keyLabel string, sshPort int, hasPassw
 		Region:          inst.Region,
 		Plan:            inst.Plan,
 		OS:              inst.OS,
-		OsID:            inst.OsID,
+		OsID:            store.OSID(strconv.Itoa(inst.OsID)),
 		MainIP:          inst.MainIP,
 		V4:              inst.V4,
 		V6:              inst.V6,

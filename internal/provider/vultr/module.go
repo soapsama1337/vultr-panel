@@ -64,11 +64,12 @@ func (m *Module) Account(_ context.Context, token string) (provider.Account, err
 		Balance:        balance,
 		PendingCharges: pending,
 		// Vultr：balance 为负数表示信用额度（赠金/预存款）。
-		Available:    -balance - pending,
-		Email:        str(acc["email"]),
-		Name:         str(acc["name"]),
-		ACLs:         acls,
-		CanProvision: canProvision,
+		Available:      -balance - pending,
+		AvailableKnown: true,
+		Email:          str(acc["email"]),
+		Name:           str(acc["name"]),
+		ACLs:           acls,
+		CanProvision:   canProvision,
 	}, nil
 }
 

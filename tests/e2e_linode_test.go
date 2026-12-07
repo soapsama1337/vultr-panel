@@ -102,6 +102,10 @@ func TestLinodeProviderEndToEnd(t *testing.T) {
 	if int64num(inst["vcpuCount"]) != 1 || int64num(inst["ram"]) != 1024 || int64num(inst["disk"]) != 25600 {
 		t.Errorf("Linode 规格未映射: %v", inst)
 	}
+	// 状态必须归一化成统一枚举，前端不再解析厂商状态词
+	if inst["state"] != "running" {
+		t.Errorf("Linode 实例状态未归一化: %v", inst["state"])
+	}
 
 	// 6.5 实例流量查询（Linode 本月 transfer：used 字节 + quota GB）
 	bw := h.call("GET", "/api/instances/"+instanceID+"/bandwidth", nil)

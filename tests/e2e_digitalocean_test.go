@@ -33,6 +33,15 @@ func TestDigitalOceanProviderEndToEnd(t *testing.T) {
 	}
 	keyID := str(key["id"])
 
+	// 账户状态：DigitalOcean 不提供余额，必须标成「未知」而不是 $0（否则低额度告警误报）
+	health := h.callArray("GET", "/api/account/health", nil)
+	hd := findHealth(health, keyID)
+	if hd == nil || hd["availableKnown"] != false {
+		t.Errorf("DigitalOcean 余额未知时应标记 availableKnown=false: %v", hd)
+	} else if !strings.Contains(str(hd["reason"]), "余额") {
+		t.Errorf("DigitalOcean 账号状态应说明无法查询余额: %v", hd)
+	}
+
 	opts := h.call("GET", "/api/account/options?provider=digitalocean", nil)
 	if len(opts["regions"].([]any)) == 0 || len(opts["plans"].([]any)) == 0 || len(opts["os"].([]any)) == 0 {
 		t.Fatalf("DigitalOcean 选项为空: %v", opts)
@@ -64,6 +73,10 @@ func TestDigitalOceanProviderEndToEnd(t *testing.T) {
 	}
 	if !strings.HasPrefix(str(inst["sshCommand"]), "ssh root@") {
 		t.Errorf("SSH 命令缺失: %v", inst["sshCommand"])
+	}
+	// 状态归一化成统一枚举
+	if inst["state"] != "running" {
+		t.Errorf("DigitalOcean 实例状态未归一化: %v", inst["state"])
 	}
 
 	// 6.5 实例流量查询：DO 监控指标单位 Mbps，按 60s 采样间隔积分

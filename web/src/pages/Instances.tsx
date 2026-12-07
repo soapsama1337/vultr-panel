@@ -7,18 +7,21 @@ import { providerOf } from '../providers'
 import type { Instance, InstanceBandwidth, Options } from '../lib/types'
 
 function isRunning(i: Instance) {
+  if (i.state) return i.state === 'running'
   const s = (i.status || '').toLowerCase()
   const p = (i.powerStatus || '').toLowerCase()
   return p === 'running' || s === 'running' || (s === 'active' && p === 'running')
 }
 
 function isStopped(i: Instance) {
+  if (i.state) return i.state === 'stopped'
   const s = (i.status || '').toLowerCase()
   const p = (i.powerStatus || '').toLowerCase()
   return p === 'stopped' || s === 'offline' || s === 'stopped'
 }
 
 function isPending(i: Instance) {
+  if (i.state) return i.state === 'pending'
   const s = (i.status || '').toLowerCase()
   const p = (i.powerStatus || '').toLowerCase()
   return s === 'pending' || s === 'provisioning' || s === 'booting' || p === 'starting'
@@ -30,7 +33,8 @@ function instanceMeta(i: Instance, options: Record<string, Options>) {
   const o = options[i.provider || 'vultr']
   const region = o?.regions?.find((r) => r.id === i.region)
   const plan = o?.plans?.find((p) => p.id === i.plan)
-  const os = o?.os?.find((x) => x.id === i.os)
+  // 系统优先用统一后的镜像 ID 查（三家都有），旧缓存没有 osId 时退回 os。
+  const os = o?.os?.find((x) => x.id === i.osId) || o?.os?.find((x) => x.id === i.os)
   return {
     region: regionLabel(i.region, i.city || region?.city, i.country || region?.country),
     plan: plan?.name || i.plan,
@@ -189,7 +193,7 @@ function InstanceTable({ rows }: { rows: Instance[] }) {
           return (
           <tr key={i.id}>
             <td>
-              <div className="cell-main">{i.label || i.id} <ProviderBadge id={i.provider} /></div>
+              <div className="cell-main">{i.label || i.id}</div>
               <div className="cell-sub mono">{i.id}</div>
             </td>
             <td>
@@ -207,7 +211,7 @@ function InstanceTable({ rows }: { rows: Instance[] }) {
             <td style={{ whiteSpace: 'nowrap' }}>
               {i.spentCost != null
                 ? <>
-                    <div className="mono" title="按套餐价格和实例存在时长估算，实际账单以云厂商为准">
+                   <div className="mono" title="按套餐价格和实例存在时长估算，实际账单以云厂商为准">
                       ${i.spentCost.toFixed(2)}
                     </div>
                     <div className="cell-sub">本月 ${(i.spentThisMonth ?? 0).toFixed(2)}</div>
@@ -265,21 +269,22 @@ export function Instances() {
       if (status === 'stopped' && !isStopped(i)) return false
       if (status === 'pending' && !isPending(i)) return false
       if (!t) return true
-      return [i.label, i.id, i.mainIp, i.v4, i.v6, i.region, regionLabel(i.region, i.city, i.country), i.plan, i.os, i.keyLabel, providerOf(i.provider).name]
+      const m = instanceMeta(i, options)
+      return [i.label, i.id, i.mainIp, i.v4, i.v6, i.region, m.region, i.plan, m.plan, i.os, m.os, i.keyLabel, providerOf(i.provider).name]
         .join(' ').toLowerCase().includes(t)
     })
-  }, [instances, text, status])
+  }, [instances, options, text, status])
 
   const spentThisMonth = useMemo(() => instances.reduce((n, i) => n + (i.spentThisMonth || 0), 0), [instances])
 
   const running = instances.filter(isRunning).length
 
   const groups = useMemo(() => {
-    const m = new Map<string, { label: string; rows: Instance[] }>()
-    for (const k of keys) m.set(k.id, { label: k.label, rows: [] })
+    const m = new Map<string, { label: string; provider?: string; rows: Instance[] }>()
+    for (const k of keys) m.set(k.id, { label: k.label, provider: k.provider, rows: [] })
     for (const i of filtered) {
       const kid = i.keyId || ''
-      if (!m.has(kid)) m.set(kid, { label: i.keyLabel || '未知账号', rows: [] })
+      if (!m.has(kid)) m.set(kid, { label: i.keyLabel || '未知账号', provider: i.provider, rows: [] })
       m.get(kid)!.rows.push(i)
     }
     return [...m.entries()].filter(([, g]) => g.rows.length)
@@ -338,6 +343,7 @@ export function Instances() {
               <section className="group" key={kid}>
                 <div className="group-head">
                   <h2>{g.label}</h2>
+                  <ProviderBadge id={g.provider} />
                   <span className="group-count">{g.rows.length} 台</span>
                   <Button variant="sm" onClick={() => refresh(kid)}>刷新此账号</Button>
                 </div>

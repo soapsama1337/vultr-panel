@@ -63,7 +63,7 @@ function KeyRow({ k }: { k: Key }) {
         <div className="title">{k.label} <span className="pill" style={{ borderColor: providerOf(k.provider).color, color: providerOf(k.provider).color }}>{providerOf(k.provider).short}</span> {k.invalidated && <Pill bad>已作废</Pill>}</div>
         <div className="meta mono">****{k.tail} · {k.id}</div>
         {k.pendingReplace && <div className="meta" style={{ color: 'var(--warn)' }}>账号不可用，实例配置已保存本地——配置替代 Token 后自动迁移</div>}
-        {h && <div className="meta">{h.reason || ''}{h.ok ? ` · balance ${h.balance} · 未出账 ${h.pendingCharges}` : ''}</div>}
+        {h && <div className="meta">{h.reason || ''}</div>}
         {h && h.canProvision === false && <div className="meta" style={{ color: 'var(--danger)' }}>该账号不能创建实例</div>}
         {k.hasReplacement && <div className="meta">替代 Token：已配置（赠金耗尽 / 过期 / API 失效时实例自动迁移过去）</div>}
         {(promo || promoAmt) && <div className="meta">{promo}{promo ? ' · ' : ''}{promoAmt}</div>}

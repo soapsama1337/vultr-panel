@@ -15,6 +15,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"strings"
 )
 
 // ErrNotSupported 表示该厂商模块不支持某项操作（能力位为 false）。
@@ -32,6 +33,33 @@ type Capabilities struct {
 	SSHKeys        bool `json:"sshKeys"`        // 创建时可选 SSH 公钥
 	StartupScripts bool `json:"startupScripts"` // 创建时可选启动脚本
 	BillingHistory bool `json:"billingHistory"` // 账单历史（赠金到期推算）
+}
+
+// 统一电源状态：各厂商的状态词不同（active/running/off/offline/new…），
+// 由 NormalizeState 在边界处换算，面板核心与前端只认这几个值。
+const (
+	StateRunning = "running" // 已开机
+	StateStopped = "stopped" // 已关机
+	StatePending = "pending" // 创建/开机/重启等过渡中
+	StateUnknown = "unknown"
+)
+
+// NormalizeState 把厂商的实例状态与电源状态换算成统一状态。
+// powerStatus 优先（它描述电源维度），其次 status；两者都认不出时为 unknown。
+func NormalizeState(status, powerStatus string) string {
+	for _, s := range []string{powerStatus, status} {
+		switch strings.ToLower(s) {
+		case "running", "active", "online":
+			return StateRunning
+		case "stopped", "off", "offline", "halted":
+			return StateStopped
+		case "pending", "provisioning", "booting", "starting", "new", "installing",
+			"rebooting", "reboot", "migrating", "resizing", "restoring", "cloning",
+			"shutting_down", "shutdown", "stopping":
+			return StatePending
+		}
+	}
+	return StateUnknown
 }
 
 // Instance 是归一化后的实例，所有厂商统一成这一种形状。
@@ -70,9 +98,14 @@ type Bandwidth struct {
 	Limit int64 `json:"limit"`
 }
 
+// State 是统一后的电源状态（running/stopped/pending/unknown）。
+func (i Instance) State() string {
+	return NormalizeState(i.Status, i.PowerStatus)
+}
+
 // Running 表示实例已就绪并运行。
 func (i Instance) Running() bool {
-	return i.PowerStatus == "running" && i.MainIP != ""
+	return i.State() == StateRunning && i.MainIP != ""
 }
 
 // Promotion 是一条账户赠金/促销（各厂商字段不同，取公共语义）。
@@ -92,6 +125,7 @@ type Account struct {
 	PendingCharges float64     `json:"pendingCharges"` // 未出账金额
 	Credit         float64     `json:"credit"`         // 赠金/信用额度
 	Available      float64     `json:"available"`      // 归一化可用额度
+	AvailableKnown bool        `json:"availableKnown"` // 厂商能否给出可用额度；false 时 Available 无意义（如 DigitalOcean）
 	Email          string      `json:"email"`
 	Name           string      `json:"name"`
 	ACLs           []string    `json:"acls"`

@@ -52,8 +52,11 @@ func (m *Module) Account(_ context.Context, token string) (provider.Account, err
 		Email:        str(acc["email"]),
 		Name:         str(acc["name"]),
 		CanProvision: status == "" || status == "active",
-		Balance:      0,
-		Available:    0,
+		// DigitalOcean 的 /account 不返回余额（余额在 /customers/my/balance），
+		// 这里明确标记「未知」，不要用 0 冒充 $0 触发低额度误报。
+		Balance:        0,
+		Available:      0,
+		AvailableKnown: false,
 	}, nil
 }
 
@@ -252,8 +255,16 @@ func (m *Module) Recreate(ctx context.Context, token string, old provider.Instan
 }
 
 func rebuildRequest(old provider.Instance, script string, overrides map[string]any) provider.CreateRequest {
+	// OSID 是镜像 slug（缓存往返不丢）；DO 的 OS 是可读镜像名，不能用于创建。
+	image := old.OSID
+	if image == "" {
+		image = old.Image
+	}
+	if image == "" {
+		image = old.OS
+	}
 	req := provider.CreateRequest{
-		Region: old.Region, Plan: old.Plan, OS: old.OS,
+		Region: old.Region, Plan: old.Plan, OS: image,
 		Label: old.Label, Hostname: old.Hostname, Tags: old.Tags,
 		Script: script,
 	}
