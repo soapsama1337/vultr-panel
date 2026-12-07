@@ -2,9 +2,9 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { useApp } from '../store'
 import { api } from '../lib/api'
 import { Button, Input, Pill, Select, Stat } from '../components/ui'
-import { formatBytes, formatGB, regionLabel } from '../lib/format'
+import { formatBytes, formatGB, osLabel, regionLabel } from '../lib/format'
 import { providerOf } from '../providers'
-import type { Instance, InstanceBandwidth } from '../lib/types'
+import type { Instance, InstanceBandwidth, Options } from '../lib/types'
 
 function isRunning(i: Instance) {
   const s = (i.status || '').toLowerCase()
@@ -22,6 +22,22 @@ function isPending(i: Instance) {
   const s = (i.status || '').toLowerCase()
   const p = (i.powerStatus || '').toLowerCase()
   return s === 'pending' || s === 'provisioning' || s === 'booting' || p === 'starting'
+}
+
+// 实例缓存只存厂商 ID（region/plan/os），可读名称在下拉选项里：
+// 用选项翻译展示，选项缺失（未拉取/镜像已下线）时回退原始 ID。
+function instanceMeta(i: Instance, options: Record<string, Options>) {
+  const o = options[i.provider || 'vultr']
+  const region = o?.regions?.find((r) => r.id === i.region)
+  const plan = o?.plans?.find((p) => p.id === i.plan)
+  const os = o?.os?.find((x) => x.id === i.os)
+  return {
+    region: regionLabel(i.region, i.city || region?.city, i.country || region?.country),
+    plan: plan?.name || i.plan,
+    os: osLabel(i.os, os?.name),
+    vcpu: i.vcpuCount || plan?.vcpu || 0,
+    ram: i.ram || plan?.ram || 0,
+  }
 }
 
 function ProviderBadge({ id }: { id?: string }) {
@@ -132,9 +148,11 @@ function BandwidthCell({ id }: { id: string }) {
   // 只有出站流量计费：进度按 out 算，入站只作展示。
   const pct = d.limit && d.limit > 0 ? Math.min(100, (d.out / d.limit) * 100) : 0
   const barColor = pct >= 90 ? 'var(--danger)' : pct >= 75 ? 'var(--warn)' : 'var(--accent)'
+  // 部分厂商（如 Linode）只提供出站用量：入站为 0 时不再显示假的「0 B」。
+  const inText = d.in > 0 ? `入 ${formatBytes(d.in)}（免费）` : '入站免费'
   const title = d.limit
-    ? `出站（计费） ${formatBytes(d.out)} · 入站（免费） ${formatBytes(d.in)} · 配额 ${formatGB(d.limit)}`
-    : `出站（计费） ${formatBytes(d.out)} · 入站（免费） ${formatBytes(d.in)}`
+    ? `出站（计费） ${formatBytes(d.out)} · ${inText} · 配额 ${formatGB(d.limit)}`
+    : `出站（计费） ${formatBytes(d.out)} · ${inText}`
   return (
     <div title={title} style={{ whiteSpace: 'nowrap' }}>
       {d.limit ? (
@@ -143,12 +161,12 @@ function BandwidthCell({ id }: { id: string }) {
           <div style={{ height: 4, width: 90, background: 'var(--line)', borderRadius: 2, margin: '4px 0' }}>
             <div style={{ height: '100%', width: `${pct}%`, background: barColor, borderRadius: 2 }} />
           </div>
-          <div className="cell-sub">入 {formatBytes(d.in)}（免费）</div>
+          <div className="cell-sub">{inText}</div>
         </>
       ) : (
         <>
           <div className="mono">出 {formatBytes(d.out)}</div>
-          <div className="cell-sub">入 {formatBytes(d.in)}（免费）</div>
+          <div className="cell-sub">{inText}</div>
         </>
       )}
     </div>
@@ -156,7 +174,7 @@ function BandwidthCell({ id }: { id: string }) {
 }
 
 function InstanceTable({ rows }: { rows: Instance[] }) {
-  const { powerAction, openModal, confirm, pushToast, loadInstances } = useApp()
+  const { powerAction, openModal, confirm, pushToast, loadInstances, options } = useApp()
   return (
     <table>
       <thead>
@@ -166,7 +184,9 @@ function InstanceTable({ rows }: { rows: Instance[] }) {
         </tr>
       </thead>
       <tbody>
-        {rows.map((i) => (
+        {rows.map((i) => {
+          const m = instanceMeta(i, options)
+          return (
           <tr key={i.id}>
             <td>
               <div className="cell-main">{i.label || i.id} <ProviderBadge id={i.provider} /></div>
@@ -177,12 +197,12 @@ function InstanceTable({ rows }: { rows: Instance[] }) {
               {i.stale && <div className="cell-sub">缓存数据</div>}
             </td>
             <td style={{ whiteSpace: 'nowrap' }}>
-              <div>{regionLabel(i.region, i.city, i.country)}</div>
+              <div>{m.region}</div>
               <div className="cell-sub mono">{i.region}</div>
             </td>
             <td style={{ whiteSpace: 'nowrap' }}>
-              <div>{i.plan}</div>
-              <div className="cell-sub">{i.vcpuCount} vCPU · {i.ram} MB</div>
+              <div>{m.plan}</div>
+              <div className="cell-sub">{m.vcpu || m.ram ? `${m.vcpu} vCPU · ${m.ram} MB` : '配置未知'}</div>
             </td>
             <td style={{ whiteSpace: 'nowrap' }}>
               {i.spentCost != null
@@ -194,7 +214,7 @@ function InstanceTable({ rows }: { rows: Instance[] }) {
                   </>
                 : <span className="cell-sub">未知</span>}
             </td>
-            <td>{i.os}</td>
+            <td>{m.os}</td>
             <td className="mono" style={{ whiteSpace: 'nowrap' }}>
               <div>{i.mainIp || i.v4 || '—'}</div>
               {i.v6 && i.v6 !== i.mainIp && <div className="cell-sub">{i.v6}</div>}
@@ -210,7 +230,8 @@ function InstanceTable({ rows }: { rows: Instance[] }) {
               </div>
             </td>
           </tr>
-        ))}
+          )
+        })}
       </tbody>
     </table>
   )

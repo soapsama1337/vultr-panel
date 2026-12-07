@@ -26,25 +26,41 @@ import (
 // Instance is a Linode instance; subset returned by
 // GET /v4/linode/instances and GET /v4/linode/instances/{id}.
 type Instance struct {
-	ID      int      `json:"id"`
-	Label   string   `json:"label"`
-	Status  string   `json:"status"`
-	Region  string   `json:"region"`
-	Type    string   `json:"type"`
-	Image   string   `json:"image"`
-	IPv4    []string `json:"ipv4"`
-	IPv6    string   `json:"ipv6"`
-	Tags    []string `json:"tags"`
-	Created string   `json:"created"`
-	Updated string   `json:"updated"`
+	ID      int           `json:"id"`
+	Label   string        `json:"label"`
+	Status  string        `json:"status"`
+	Region  string        `json:"region"`
+	Type    string        `json:"type"`
+	Image   string        `json:"image"`
+	IPv4    []string      `json:"ipv4"`
+	IPv6    string        `json:"ipv6"`
+	Tags    []string      `json:"tags"`
+	Created string        `json:"created"`
+	Updated string        `json:"updated"`
+	Specs   InstanceSpecs `json:"specs"`
 }
 
-// Transfer mirrors GET /v4/linode/instances/{id}/transfer:
-// this month's network transfer usage in bytes.
+// InstanceSpecs is the instance's resource allocation (the "specs" field).
+// Memory and disk are in MB, transfer in GB.
+type InstanceSpecs struct {
+	Disk     int `json:"disk"`
+	GPUs     int `json:"gpus"`
+	Memory   int `json:"memory"`
+	Transfer int `json:"transfer"`
+	VCpus    int `json:"vcpus"`
+}
+
+// Transfer mirrors GET /v4/linode/instances/{id}/transfer: this month's
+// network transfer stats. The current API returns Used (bytes), Quota (GB
+// added to the transfer pool) and Billable (GB past the quota).
+// BytesIn/BytesOut/BytesTotal are legacy fields kept for compatibility.
 type Transfer struct {
-	BytesIn    int64 `json:"bytes_in"`
-	BytesOut   int64 `json:"bytes_out"`
-	BytesTotal int64 `json:"bytes_total"`
+	Used       int64   `json:"used"`
+	Quota      int64   `json:"quota"`
+	Billable   float64 `json:"billable"`
+	BytesIn    int64   `json:"bytes_in"`
+	BytesOut   int64   `json:"bytes_out"`
+	BytesTotal int64   `json:"bytes_total"`
 }
 
 // CreateOptions is the subset of POST /v4/linode/instances used by the panel.

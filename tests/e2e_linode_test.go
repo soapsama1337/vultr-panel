@@ -98,10 +98,14 @@ func TestLinodeProviderEndToEnd(t *testing.T) {
 	if inst["provider"] != "linode" || str(inst["id"]) != instanceID {
 		t.Fatalf("实例缺少 Linode 标识: %v", inst)
 	}
+	// specs 必须从 Linode 实例对象映射到统一实例，否则前端显示 0 vCPU · 0 MB
+	if int64num(inst["vcpuCount"]) != 1 || int64num(inst["ram"]) != 1024 || int64num(inst["disk"]) != 25600 {
+		t.Errorf("Linode 规格未映射: %v", inst)
+	}
 
-	// 6.5 实例流量查询（Linode 本月 transfer）
+	// 6.5 实例流量查询（Linode 本月 transfer：used 字节 + quota GB）
 	bw := h.call("GET", "/api/instances/"+instanceID+"/bandwidth", nil)
-	if int64num(bw["in"]) != 123456 || int64num(bw["out"]) != 234567 {
+	if int64num(bw["out"]) != 234567 || int64num(bw["limit"]) != 2000*1_000_000_000 {
 		t.Errorf("Linode 实例流量查询失败: %v", bw)
 	}
 

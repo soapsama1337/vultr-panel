@@ -68,7 +68,7 @@ export interface InstanceBandwidth {
   limit?: number
 }
 
-export interface OptionPlan { id: string; vcpu: number; ram: number; disk: number; price: number; locations: string[] }
+export interface OptionPlan { id: string; name?: string; type?: string; vcpu: number; ram: number; disk: number; price: number; locations: string[] }
 export interface OptionRegion { id: string; city?: string; country?: string; continent?: string }
 // 后端 OSOption.id 是字符串化的数字（"2625"）
 export interface OptionOs { id: string; name: string; family: string }

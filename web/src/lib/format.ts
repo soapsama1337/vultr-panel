@@ -16,8 +16,24 @@ export const REGION_ZH: Record<string, string> = {
 
 export function regionLabel(id?: string, city?: string, country?: string): string {
   if (id && REGION_ZH[id]) return REGION_ZH[id]
-  const fallback = [city, country].filter(Boolean).join(' ')
+  // Linode 等厂商的 country 是 ISO 两位代码（us/jp/in），且 city 已带国家缩写
+  //（"Newark, NJ"）：再拼一次会出现 "Newark, NJ us"，所以两位代码不再追加。
+  const countryText = country && country.length === 2 ? '' : country
+  const fallback = [city, countryText].filter(Boolean).join(' ')
   return fallback || id || ''
+}
+
+// osLabel 优先用选项里的系统名；镜像已下线（选项里没有）时把镜像 ID
+// （linode/debian11）兜底美化成「Debian 11」。
+export function osLabel(id?: string, name?: string): string {
+  if (name) return name
+  if (!id) return ''
+  const base = id.slice(id.lastIndexOf('/') + 1)
+  const i = base.search(/\d/)
+  if (i <= 0) return id
+  const family = base.slice(0, i).replace(/[-_.]+$/, '')
+  const version = base.slice(i).replace(/^[-_.]+/, '')
+  return family.charAt(0).toUpperCase() + family.slice(1) + ' ' + version
 }
 
 const OS_FAMILY_ZH: Record<string, string> = {

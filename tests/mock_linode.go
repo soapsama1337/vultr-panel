@@ -151,6 +151,7 @@ func (m *MockLinode) handle(w http.ResponseWriter, r *http.Request) {
 				"region": region, "type": typ, "image": image,
 				"ipv4": []string{}, "ipv6": "", "tags": b["tags"],
 				"created": time.Now().Format(time.RFC3339), "updated": time.Now().Format(time.RFC3339),
+				"specs": map[string]any{"vcpus": 1, "memory": 1024, "disk": 25600, "transfer": 2000, "gpus": 0},
 			}
 			instances[id] = inst
 			writeJSON2(w, 200, inst)
@@ -199,7 +200,7 @@ func (m *MockLinode) handle(w http.ResponseWriter, r *http.Request) {
 			})
 		case "transfer":
 			writeJSON2(w, 200, map[string]any{
-				"bytes_in": float64(123456), "bytes_out": float64(234567), "bytes_total": float64(358023),
+				"used": float64(234567), "quota": float64(2000), "billable": float64(0),
 			})
 		default:
 			writeJSON2(w, 404, map[string]any{"errors": []map[string]any{{"reason": "Not found"}}})

@@ -334,7 +334,7 @@ func (s *Server) loadOptions(providerID string, force bool) (*store.Options, err
 	}
 	for _, p := range opts.Plans {
 		out.Plans = append(out.Plans, store.PlanOption{
-			ID: p.ID, Type: p.Type, Vcpu: p.Vcpu, Ram: p.Ram, Disk: p.Disk,
+			ID: p.ID, Name: p.Name, Type: p.Type, Vcpu: p.Vcpu, Ram: p.Ram, Disk: p.Disk,
 			Bandwidth: p.Bandwidth, Price: p.Price, Locations: p.Locations,
 		})
 	}

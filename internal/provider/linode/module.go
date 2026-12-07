@@ -104,7 +104,9 @@ func (m *Module) GetInstance(ctx context.Context, token, id string) (provider.In
 	return fromLinode(in), nil
 }
 
-// Bandwidth 查询实例本月的网络流量（字节）。
+// Bandwidth 查询实例本月的网络流量（字节）与配额。
+// 只有出站流量计入转移池（入站免费），所以 Used 映射为 Out；
+// Quota 单位是 GB，按十进制 GB 换算成字节，与前端配额展示保持一致。
 func (m *Module) Bandwidth(ctx context.Context, token, id string) (provider.Bandwidth, error) {
 	n, err := parseID(id)
 	if err != nil {
@@ -114,7 +116,15 @@ func (m *Module) Bandwidth(ctx context.Context, token, id string) (provider.Band
 	if err != nil {
 		return provider.Bandwidth{}, err
 	}
-	return provider.Bandwidth{In: tr.BytesIn, Out: tr.BytesOut}, nil
+	out := tr.Used
+	if out == 0 {
+		out = tr.BytesOut
+	}
+	return provider.Bandwidth{
+		In:    tr.BytesIn,
+		Out:   out,
+		Limit: tr.Quota * 1_000_000_000,
+	}, nil
 }
 
 func (m *Module) Start(ctx context.Context, token, id string) error {
@@ -171,7 +181,7 @@ func (m *Module) Options(ctx context.Context, token string) (provider.Options, e
 	}
 	for _, t := range types {
 		out.Plans = append(out.Plans, provider.PlanOption{
-			ID: t.ID, Type: t.Label, Vcpu: t.VCpus, Ram: t.Memory, Price: t.Price.Monthly,
+			ID: t.ID, Name: t.Label, Type: t.Label, Vcpu: t.VCpus, Ram: t.Memory, Price: t.Price.Monthly,
 		})
 	}
 	for _, im := range images {
@@ -322,6 +332,7 @@ func fromLinode(in Instance) provider.Instance {
 		Status: in.Status, PowerStatus: in.Status, ServerStatus: in.Status,
 		Region: in.Region, Plan: in.Type, OS: in.Image, OSID: in.Image, Image: in.Image,
 		MainIP: v4, V4: v4, V6: in.IPv6,
+		VcpuCount: in.Specs.VCpus, Ram: in.Specs.Memory, Disk: in.Specs.Disk,
 		Tags: in.Tags, DateCreated: in.Created,
 	}
 }

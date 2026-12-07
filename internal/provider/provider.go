@@ -125,7 +125,9 @@ type RegionOption struct {
 }
 
 type PlanOption struct {
-	ID        string   `json:"id"`
+	ID string `json:"id"`
+	// Name 是人类可读的套餐名（如 Linode 的 "Nanode 1GB"）；厂商没有时为空。
+	Name      string   `json:"name"`
 	Type      string   `json:"type"`
 	Vcpu      int      `json:"vcpu"`
 	Ram       int      `json:"ram"`
