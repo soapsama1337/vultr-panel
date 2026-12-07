@@ -43,6 +43,9 @@ export interface Instance {
   city?: string
   country?: string
   plan?: string
+  monthlyCost?: number
+  spentCost?: number
+  spentThisMonth?: number
   vcpuCount?: number
   ram?: number
   os?: string

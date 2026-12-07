@@ -351,6 +351,37 @@ func (s *Server) loadOptions(providerID string, force bool) (*store.Options, err
 	return out, nil
 }
 
+// planPrices 返回厂商套餐 ID → 月费的映射。
+// 只读已缓存的下拉选项，不额外打 API；缓存缺失时返回 nil。
+func (s *Server) planPrices(providerID string) map[string]float64 {
+	if providerID == "" {
+		providerID = provider.DefaultID
+	}
+	opts := s.store.GetOptions(providerID)
+	if opts == nil {
+		return nil
+	}
+	price := make(map[string]float64, len(opts.Plans))
+	for _, p := range opts.Plans {
+		price[p.ID] = p.Price
+	}
+	return price
+}
+
+// parseCreatedAt 解析实例创建时间。Vultr/DigitalOcean 是 RFC3339，
+// Linode 是不带时区的 "2006-01-02T15:04:05"（按 UTC 处理）。
+func parseCreatedAt(s string) (time.Time, bool) {
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05", "2006-01-02T15:04:05.999999999"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
 // monthlyBurn 估算账号当前实例的预估月费（赠金消耗自估用）。
 // 只用缓存实例 + 已缓存的套餐价格，不额外打 API。
 func (s *Server) monthlyBurn(keyID string) float64 {
@@ -735,6 +766,7 @@ func (s *Server) handleListInstances(w http.ResponseWriter, r *http.Request) {
 	user := userFromCtx(r.Context())
 	var out []map[string]any
 	minCached := int64(0)
+	prices := map[string]map[string]float64{} // 厂商 → 套餐 ID → 月费（按需从选项缓存取）
 	for _, k := range s.store.KeysForUser(userIDOf(user)) {
 		c := s.store.GetCache(k.ID)
 		if c == nil {
@@ -746,6 +778,34 @@ func (s *Server) handleListInstances(w http.ResponseWriter, r *http.Request) {
 				inst.Provider = k.Provider
 			}
 			public := s.publicInstanceForList(&inst, k.ID, k.Label, s.cfg.SSHPort)
+			p, ok := prices[inst.Provider]
+			if !ok {
+				p = s.planPrices(inst.Provider)
+				prices[inst.Provider] = p
+			}
+			if cost, ok := p[inst.Plan]; ok {
+				public["monthlyCost"] = cost
+				// 已花费是估算：按套餐月费 × 实例存在时长折算（720 小时 = 30 天）。
+				// 三家厂商关机都照常计费，所以用创建至今的时长，而不是运行时长。
+				if created, ok := parseCreatedAt(inst.DateCreated); ok {
+					now := time.Now().UTC()
+					if created.Before(now) {
+						public["spentCost"] = cost * now.Sub(created).Hours() / 720
+					} else {
+						public["spentCost"] = 0.0
+					}
+					monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+					since := monthStart
+					if created.After(since) {
+						since = created
+					}
+					if since.Before(now) {
+						public["spentThisMonth"] = cost * now.Sub(since).Hours() / 720
+					} else {
+						public["spentThisMonth"] = 0.0
+					}
+				}
+			}
 			public["stale"] = c.Stale
 			public["cachedAt"] = c.FetchedAt
 			out = append(out, public)

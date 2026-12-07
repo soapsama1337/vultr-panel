@@ -79,6 +79,14 @@ func TestE2E(t *testing.T) {
 		t.Errorf("默认启用 IPv6 失败: %v", items[0])
 	}
 
+	// 7.55 已花费估算：套餐月费来自选项缓存，按实例创建至今的时长折算
+	if mc, _ := items[0].(map[string]any)["monthlyCost"].(float64); mc != 12 {
+		t.Errorf("实例月费应为套餐价 12，got %v: %v", mc, items[0])
+	}
+	if spent, ok := items[0].(map[string]any)["spentCost"].(float64); !ok || spent < 0 {
+		t.Errorf("实例已花费估算缺失: %v", items[0])
+	}
+
 	// 7.6 实例流量查询（provider 可选接口）：按日数据汇总
 	bw := h.call("GET", "/api/instances/"+id1+"/bandwidth", nil)
 	if int64num(bw["in"]) != 1_500_000 || int64num(bw["out"]) != 2_500_000 || int64num(bw["total"]) != 4_000_000 {

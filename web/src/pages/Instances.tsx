@@ -45,7 +45,7 @@ function SkeletonTable() {
     <table>
       <thead>
         <tr>
-          <th style={{ width: '24%' }}>实例</th><th>状态</th><th>地区</th><th>套餐</th><th>系统</th><th>公网 IP</th><th>本月流量</th>
+          <th style={{ width: '24%' }}>实例</th><th>状态</th><th>地区</th><th>套餐</th><th>已花费</th><th>系统</th><th>公网 IP</th><th>本月流量</th>
           <th style={{ textAlign: 'right' }}>操作</th>
         </tr>
       </thead>
@@ -56,6 +56,7 @@ function SkeletonTable() {
             <td><div className="sk sk-pill" /></td>
             <td><div className="sk" style={{ width: 110 }} /></td>
             <td><div className="sk" style={{ width: 90 }} /></td>
+            <td><div className="sk" style={{ width: 60 }} /></td>
             <td><div className="sk" style={{ width: 120 }} /></td>
             <td><div className="sk" style={{ width: 130 }} /></td>
             <td><div className="sk" style={{ width: 90 }} /></td>
@@ -160,7 +161,7 @@ function InstanceTable({ rows }: { rows: Instance[] }) {
     <table>
       <thead>
         <tr>
-          <th style={{ width: '24%' }}>实例</th><th>状态</th><th>地区</th><th>套餐</th><th>系统</th><th>公网 IP</th><th>本月流量</th>
+          <th style={{ width: '24%' }}>实例</th><th>状态</th><th>地区</th><th>套餐</th><th>已花费</th><th>系统</th><th>公网 IP</th><th>本月流量</th>
           <th style={{ textAlign: 'right' }}>操作</th>
         </tr>
       </thead>
@@ -182,6 +183,16 @@ function InstanceTable({ rows }: { rows: Instance[] }) {
             <td style={{ whiteSpace: 'nowrap' }}>
               <div>{i.plan}</div>
               <div className="cell-sub">{i.vcpuCount} vCPU · {i.ram} MB</div>
+            </td>
+            <td style={{ whiteSpace: 'nowrap' }}>
+              {i.spentCost != null
+                ? <>
+                    <div className="mono" title="按套餐价格和实例存在时长估算，实际账单以云厂商为准">
+                      ${i.spentCost.toFixed(2)}
+                    </div>
+                    <div className="cell-sub">本月 ${(i.spentThisMonth ?? 0).toFixed(2)}</div>
+                  </>
+                : <span className="cell-sub">未知</span>}
             </td>
             <td>{i.os}</td>
             <td className="mono" style={{ whiteSpace: 'nowrap' }}>
@@ -238,16 +249,7 @@ export function Instances() {
     })
   }, [instances, text, status])
 
-  const monthlyCost = useMemo(() => {
-    const maps = new Map(Object.entries(options).map(([k, o]) => [k, new Map((o.plans || []).map((p) => [p.id, Number(p.price) || 0]))]))
-    let total = 0, unknown = 0
-    for (const i of instances) {
-      const p = maps.get(i.provider || 'vultr')?.get(i.plan || '')
-      if (p == null) unknown++
-      else total += p
-    }
-    return { total, unknown }
-  }, [instances, options])
+  const spentThisMonth = useMemo(() => instances.reduce((n, i) => n + (i.spentThisMonth || 0), 0), [instances])
 
   const running = instances.filter(isRunning).length
 
@@ -292,7 +294,7 @@ export function Instances() {
           <Stat num={keys.length} label="账号" />
           <Stat num={instances.length} label="实例" />
           <Stat num={running} label="运行中" />
-          <Stat num={`$${monthlyCost.total.toFixed(2)}`} label={`预估月费用${monthlyCost.unknown ? `（${monthlyCost.unknown} 台价格未知）` : ''}`} />
+          <Stat num={`$${spentThisMonth.toFixed(2)}`} label="本月已花费（估算）" />
         </div>
       )}
 
