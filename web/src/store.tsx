@@ -150,7 +150,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const loadInstances = useCallback(async (silent = false) => {
-    setInstancesLoading(true)
+    // silent=true（自动轮询/刷新/电源操作后）只更新数据，不闪骨架屏
+    if (!silent) setInstancesLoading(true)
     try {
       const d = await api<{ instances: Instance[] }>('GET', '/api/instances')
       setInstances(d.instances || [])
