@@ -120,6 +120,18 @@ func (m *Manager) clearBusy(instanceID string) {
 	m.mu.Unlock()
 }
 
+// claimBusy 原子占位：实例已有重建/恢复任务在跑时返回 false，
+// 让调用方跳过额外重建（防双份计费）。
+func (m *Manager) claimBusy(instanceID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.busy[instanceID]; ok {
+		return false
+	}
+	m.busy[instanceID] = time.Now().UnixMilli()
+	return true
+}
+
 // RunBusy 在实例上执行一个会短暂让它从云端消失的操作（如手动删除），
 // 期间实例守护跳过该实例，避免把面板自己的操作当成外部删除去重建。
 func (m *Manager) RunBusy(instanceID string, fn func() error) error {
@@ -640,8 +652,11 @@ func (m *Manager) NewCreateTask(keyID, providerID, label string, req provider.Cr
 	return t
 }
 
-// NewRebuildTask 创建一个「删机重建」任务并启动。
+// NewRebuildTask 创建一个「删机重建」任务并启动；已有重建在跑时返回 nil。
 func (m *Manager) NewRebuildTask(keyID, providerID, label, oldID string, overrides map[string]any) *Task {
+	if !m.claimBusy(oldID) {
+		return nil
+	}
 	t := m.newTask(keyID, providerID, label)
 	for _, l := range []string{"删除旧实例", "以相同配置创建新实例", "等待实例就绪"} {
 		m.pendingStep(t, l)
@@ -650,8 +665,11 @@ func (m *Manager) NewRebuildTask(keyID, providerID, label, oldID string, overrid
 	return t
 }
 
-// NewRecreateTask 创建一个「外部删除后自动重建」任务并启动。
+// NewRecreateTask 创建一个「外部删除后自动重建」任务并启动；已有恢复在跑时返回 nil。
 func (m *Manager) NewRecreateTask(keyID, providerID, label, oldID string) *Task {
+	if !m.claimBusy(oldID) {
+		return nil
+	}
 	t := m.newTask(keyID, providerID, label)
 	for _, l := range []string{"以保存配置重建实例", "等待实例就绪"} {
 		m.pendingStep(t, l)

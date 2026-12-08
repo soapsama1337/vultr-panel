@@ -92,13 +92,13 @@ func (m *Monitor) probe(cfg *store.SelfHealConfig, ip string) (bool, error) {
 // CheckOne 检查单实例。force=true 跳过间隔与冷却（立即探测，可能触发重建）。
 func (m *Monitor) CheckOne(cfg *store.SelfHealConfig, force bool) map[string]any {
 	now := time.Now().UnixMilli()
+	// 重建任务进行中（IsBusy 覆盖删机+创建+就绪等待全程）：跳过，
+	// 避免对同一旧实例二次触发重建造成双份计费；不靠时间冷却兜底。
+	if m.deps.IsBusy != nil && m.deps.IsBusy(cfg.InstanceID) {
+		return nil
+	}
 	if !force {
 		if cfg.IntervalSec > 0 && now-cfg.LastCheckAt < int64(cfg.IntervalSec)*1000 {
-			return nil
-		}
-		// 重建任务进行中（IsBusy 覆盖删机+创建+就绪等待全程）：跳过，
-		// 避免对同一旧实例二次触发重建造成双份计费；不靠时间冷却兜底。
-		if m.deps.IsBusy != nil && m.deps.IsBusy(cfg.InstanceID) {
 			return nil
 		}
 	}

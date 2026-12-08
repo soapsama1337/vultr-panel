@@ -148,6 +148,9 @@ func (s *Server) rebuildInstance(keyID, instanceID, reason string) string {
 		providerID = k.Provider
 	}
 	t := s.tasks.NewRebuildTask(keyID, providerID, reason+" "+instanceID, instanceID, nil)
+	if t == nil {
+		return ""
+	}
 	return t.ID
 }
 
@@ -173,6 +176,9 @@ func (s *Server) recreateInstance(keyID, instanceID, reason string) string {
 		}
 	}
 	t := s.tasks.NewRecreateTask(keyID, providerID, reason+" "+label, instanceID)
+	if t == nil {
+		return ""
+	}
 	return t.ID
 }
 
@@ -1280,6 +1286,10 @@ func (s *Server) handleRebuild(w http.ResponseWriter, r *http.Request) {
 		label += inst.ID
 	}
 	t := s.tasks.NewRebuildTask(keyID, providerID, label, inst.ID, nil)
+	if t == nil {
+		fail(w, 409, "该实例已有重建任务进行中，请等待完成")
+		return
+	}
 	writeJSON(w, 202, map[string]string{"taskId": t.ID})
 }
 
