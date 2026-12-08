@@ -431,10 +431,12 @@ type State struct {
 	Scripts   map[string]string          `json:"scripts"`
 	Passwords map[string]Blob            `json:"passwords"`
 	SelfHeal  map[string]*SelfHealConfig `json:"selfHeal"`
-	DDNS      map[string]*DDNSConfig     `json:"ddns"`
-	TG        *TGConfig                  `json:"tg"`
-	CF        *CFConfig                  `json:"cf"`
-	Events    []Event                    `json:"events"`
+	// Rebuilds 按实例命名空间 key 记录重建时间戳（毫秒），供每日/每周/每月统计。
+	Rebuilds map[string][]int64     `json:"rebuilds"`
+	DDNS     map[string]*DDNSConfig `json:"ddns"`
+	TG       *TGConfig              `json:"tg"`
+	CF       *CFConfig              `json:"cf"`
+	Events   []Event                `json:"events"`
 }
 
 // v1 是 Node 版的 state.json 顶层字段（用于迁移）。
@@ -468,6 +470,7 @@ func emptyState() *State {
 		Scripts:   map[string]string{},
 		Passwords: map[string]Blob{},
 		SelfHeal:  map[string]*SelfHealConfig{},
+		Rebuilds:  map[string][]int64{},
 		DDNS:      map[string]*DDNSConfig{},
 		TG:        &TGConfig{LowCredit: 10, ExpireWarnDays: 3, PromoRemainPercent: 10, PromoRunwayDays: 5},
 		CF:        &CFConfig{},
@@ -1508,6 +1511,64 @@ func (s *Store) MoveSelfHeal(oldID, newID string) {
 		c.InstanceID = raw
 		s.state.SelfHeal[newID] = c
 		delete(s.state.SelfHeal, oldID)
+		_ = s.saveLocked()
+	}
+}
+
+// ---------- 重建记录（按实例）----------
+
+// rebuildHistoryKeep 保留窗口：月度统计需要 30 天，多留 2 天余量。
+const rebuildHistoryKeep = 32 * 24 * time.Hour
+
+// RecordRebuild 记录一次成功重建（key 为实例命名空间 key），并裁剪过期记录。
+func (s *Store) RecordRebuild(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Rebuilds == nil {
+		s.state.Rebuilds = map[string][]int64{}
+	}
+	now := time.Now().UnixMilli()
+	h := append(s.state.Rebuilds[key], now)
+	cut := now - rebuildHistoryKeep.Milliseconds()
+	i := 0
+	for i < len(h) && h[i] < cut {
+		i++
+	}
+	h = h[i:]
+	if len(h) > 200 { // 防御性上限：正常远达不到
+		h = h[len(h)-200:]
+	}
+	s.state.Rebuilds[key] = h
+	_ = s.saveLocked()
+}
+
+// RebuildStats 返回实例近一天 / 七天 / 三十天的重建次数。
+func (s *Store) RebuildStats(key string) (day, week, month int) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	now := time.Now().UnixMilli()
+	for _, ts := range s.state.Rebuilds[key] {
+		age := now - ts
+		if age < 24*time.Hour.Milliseconds() {
+			day++
+		}
+		if age < 7*24*time.Hour.Milliseconds() {
+			week++
+		}
+		if age < 30*24*time.Hour.Milliseconds() {
+			month++
+		}
+	}
+	return day, week, month
+}
+
+// MoveRebuilds 重建后把历史迁到新实例 ID（与 MoveSelfHeal 同口径）。
+func (s *Store) MoveRebuilds(oldID, newID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if h, ok := s.state.Rebuilds[oldID]; ok {
+		s.state.Rebuilds[newID] = h
+		delete(s.state.Rebuilds, oldID)
 		_ = s.saveLocked()
 	}
 }

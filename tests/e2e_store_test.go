@@ -277,3 +277,29 @@ func TestDDNSGlobalZoneFallback(t *testing.T) {
 		t.Errorf("实例 Zone 应优先于全局，实际 %q", z)
 	}
 }
+
+// TestRebuildStats 回归：重建记录按实例累计，重建后历史迁到新实例 ID，未知实例为 0。
+func TestRebuildStats(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state.json"), filepath.Join(dir, "state.key"), "")
+	if err != nil {
+		t.Fatalf("打开状态失败: %v", err)
+	}
+	ik := store.InstanceKey("vultr", "inst-1")
+	st.RecordRebuild(ik)
+	st.RecordRebuild(ik)
+	if day, week, month := st.RebuildStats(ik); day != 2 || week != 2 || month != 2 {
+		t.Errorf("重建计数错误: day=%d week=%d month=%d", day, week, month)
+	}
+	// 重建后历史迁到新实例 ID，计数连续累计
+	newIK := store.InstanceKey("vultr", "inst-2")
+	st.MoveRebuilds(ik, newIK)
+	st.RecordRebuild(newIK)
+	// 迁移带来 2 条历史 + 本次重建 = 3
+	if day, week, month := st.RebuildStats(newIK); day != 3 || week != 3 || month != 3 {
+		t.Errorf("迁移后计数错误: day=%d week=%d month=%d", day, week, month)
+	}
+	if day, week, month := st.RebuildStats(ik); day != 0 || week != 0 || month != 0 {
+		t.Errorf("旧实例 ID 应无记录: day=%d week=%d month=%d", day, week, month)
+	}
+}

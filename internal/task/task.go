@@ -583,6 +583,8 @@ func (m *Manager) migrateInstanceConfig(t *Task, module provider.Module, old pro
 	d.Store.MoveScript(oldIK, newIK)
 	d.Store.MoveSelfHeal(oldIK, newIK)
 	d.Store.MoveDDNS(oldIK, newIK)
+	d.Store.MoveRebuilds(oldIK, newIK)
+	d.Store.RecordRebuild(newIK) // 手动/自愈/外部删除三条重建路径都汇聚于此
 	m.removeFromCache(t.KeyID, oldID)
 	m.upsertCache(t.KeyID, module.ID(), res.Instance)
 }

@@ -471,6 +471,7 @@ func (s *Server) Router() http.Handler {
 	// ---- 被墙自愈 ----
 	mux.HandleFunc("GET /api/self-heal", s.auth("view", s.handleListSelfHeal))
 	mux.HandleFunc("GET /api/instances/{id}/self-heal", s.auth("view", s.handleGetSelfHeal))
+	mux.HandleFunc("GET /api/instances/{id}/rebuild-stats", s.auth("view", s.handleRebuildStats))
 	mux.HandleFunc("PUT /api/instances/{id}/self-heal", s.auth("create", s.handlePutSelfHeal))
 	mux.HandleFunc("DELETE /api/instances/{id}/self-heal", s.auth("create", s.handleDeleteSelfHeal))
 	mux.HandleFunc("POST /api/instances/{id}/self-heal/check", s.auth("create", s.handleCheckSelfHeal))
@@ -1280,6 +1281,18 @@ func (s *Server) handleRebuild(w http.ResponseWriter, r *http.Request) {
 	}
 	t := s.tasks.NewRebuildTask(keyID, providerID, label, inst.ID, nil)
 	writeJSON(w, 202, map[string]string{"taskId": t.ID})
+}
+
+// handleRebuildStats 返回实例近一天 / 七天 / 三十天的重建次数。
+func (s *Server) handleRebuildStats(w http.ResponseWriter, r *http.Request) {
+	user := userFromCtx(r.Context())
+	_, providerID, inst, err := s.resolveInstance(user, r.PathValue("id"))
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	day, week, month := s.store.RebuildStats(store.InstanceKey(providerID, inst.ID))
+	writeJSON(w, 200, map[string]int{"today": day, "week": week, "month": month})
 }
 
 // ---------- 任务 handlers ----------

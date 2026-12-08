@@ -65,7 +65,7 @@ function SkeletonTable() {
     <table>
       <thead>
         <tr>
-          <th style={{ width: '24%' }}>实例</th><th>状态</th><th>地区</th><th>套餐</th><th>已花费</th><th>系统</th><th>公网 IP</th><th>本月流量</th>
+          <th style={{ width: '14%' }}>实例</th><th>状态</th><th>地区</th><th>套餐</th><th>已花费</th><th>系统</th><th>公网 IP</th><th>本月流量</th>
           <th style={{ textAlign: 'right' }}>操作</th>
         </tr>
       </thead>
@@ -183,7 +183,7 @@ function InstanceTable({ rows }: { rows: Instance[] }) {
     <table>
       <thead>
         <tr>
-          <th style={{ width: '24%' }}>实例</th><th>状态</th><th>地区</th><th>套餐</th><th>已花费</th><th>系统</th><th>公网 IP</th><th>本月流量</th>
+          <th style={{ width: '14%' }}>实例</th><th>状态</th><th>地区</th><th>套餐</th><th>已花费</th><th>系统</th><th>公网 IP</th><th>本月流量</th>
           <th style={{ textAlign: 'right' }}>操作</th>
         </tr>
       </thead>
@@ -193,7 +193,7 @@ function InstanceTable({ rows }: { rows: Instance[] }) {
           return (
           <tr key={i.id}>
             <td>
-              <div className="cell-main" title={`ID: ${i.id}`}>{i.label || i.id}</div>
+              <div className="cell-main" title={`ID: ${i.id}`} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{i.label || i.id}</div>
             </td>
             <td>
               {statusPill(i)}
