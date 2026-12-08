@@ -258,14 +258,14 @@ func (m *Module) Rebuild(ctx context.Context, token string, old provider.Instanc
 	}
 	req := rebuildRequest(old, script, password, overrides)
 	if progress != nil {
-		progress("以相同配置创建新实例", "running", "")
+		progress("创建新实例", "running", "")
 	}
-	res, err := m.createInstance(ctx, token, req)
+	res, err := m.createWithImageFallback(ctx, token, req, progress)
 	if err != nil {
 		return provider.CreateResult{}, err
 	}
 	if progress != nil {
-		progress("以相同配置创建新实例", "ok", res.Instance.ID)
+		progress("创建新实例", "ok", res.Instance.ID)
 	}
 	return res, nil
 }
@@ -275,7 +275,7 @@ func (m *Module) Recreate(ctx context.Context, token string, old provider.Instan
 	if progress != nil {
 		progress("以保存配置重建实例", "running", "")
 	}
-	res, err := m.createInstance(ctx, token, req)
+	res, err := m.createWithImageFallback(ctx, token, req, progress)
 	if err != nil {
 		return provider.CreateResult{}, err
 	}
@@ -312,6 +312,44 @@ func rebuildRequest(old provider.Instance, script, password string, overrides ma
 		}
 	}
 	return req
+}
+
+// createWithImageFallback 创建新实例；镜像失效时回退重试一次。
+func (m *Module) createWithImageFallback(ctx context.Context, token string, req provider.CreateRequest, progress provider.Progress) (provider.CreateResult, error) {
+	res, err := m.createInstance(ctx, token, req)
+	if err == nil || !isInvalidImageErr(err) {
+		return res, err
+	}
+	// 旧镜像已被 Linode 下架/删除（发行版退役、私有镜像过期）：
+	// 回退到当前可用的默认发行版镜像，否则重建永久失败。
+	img := m.defaultImage(ctx, token)
+	if img == "" {
+		return provider.CreateResult{}, err
+	}
+	if progress != nil {
+		progress("原镜像 "+req.OS+" 已失效，改用默认镜像 "+img, "running", "")
+	}
+	req.OS = img
+	return m.createInstance(ctx, token, req)
+}
+
+// isInvalidImageErr 识别 Linode 对失效镜像的 400（reason: image is not valid）。
+func isInvalidImageErr(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "image is not valid")
+}
+
+// defaultImage 取一个当前可用的发行版镜像（linode/* 开头），取不到返回空。
+func (m *Module) defaultImage(ctx context.Context, token string) string {
+	imgs, err := m.client(token).ListImages(ctx)
+	if err != nil {
+		return ""
+	}
+	for _, im := range imgs {
+		if strings.HasPrefix(im.ID, "linode/") {
+			return im.ID
+		}
+	}
+	return ""
 }
 
 func (m *Module) GetUserData(context.Context, string, string) (string, error) {

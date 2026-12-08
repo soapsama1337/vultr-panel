@@ -142,6 +142,11 @@ func (m *MockLinode) handle(w http.ResponseWriter, r *http.Request) {
 				typ = "g6-nanode-1"
 			}
 			image, _ := b["image"].(string)
+			if image == "linode/ghost" {
+				// 模拟镜像已被 Linode 下架/删除（发行版退役、私有镜像过期）
+				writeJSON2(w, 400, map[string]any{"errors": []map[string]any{{"reason": "image is not valid"}}})
+				return
+			}
 			label, _ := b["label"].(string)
 			if label == "" {
 				label = "linode-panel"
