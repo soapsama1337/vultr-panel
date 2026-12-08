@@ -10,7 +10,7 @@ export interface ToastItem { id: number; msg: string; bad: boolean }
 export type ModalKind =
   | 'create' | 'manage' | 'script' | 'password' | 'selfheal' | 'ddns'
   | 'replacement' | 'addkey' | 'cf' | 'tg' | 'user' | 'useredit' | 'changepass'
-  | 'confirm' | 'task'
+  | 'confirm' | 'task' | 'os'
 
 export interface ModalState {
   kind: ModalKind

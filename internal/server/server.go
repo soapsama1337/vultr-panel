@@ -462,6 +462,7 @@ func (s *Server) Router() http.Handler {
 	mux.HandleFunc("GET /api/instances/{id}/password", s.auth("script", s.handleGetPassword))
 	mux.HandleFunc("POST /api/account/instances", s.auth("create", s.handleCreateInstance))
 	mux.HandleFunc("POST /api/instances/{id}/rebuild", s.auth("create", s.handleRebuild))
+	mux.HandleFunc("PUT /api/instances/{id}/os", s.auth("create", s.handlePutOS))
 
 	// ---- 任务 ----
 	mux.HandleFunc("GET /api/tasks", s.auth("view", s.handleListTasks))
@@ -1103,6 +1104,45 @@ func (s *Server) handlePutScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.store.SetScript(store.InstanceKey(providerID, inst.ID), ensureShebang(str(body["script"])))
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// handlePutOS 修改实例使用的镜像（写入缓存，下次重建生效）。
+func (s *Server) handlePutOS(w http.ResponseWriter, r *http.Request) {
+	user := userFromCtx(r.Context())
+	keyID, providerID, inst, err := s.resolveInstance(user, r.PathValue("id"))
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	body, err := readBody(r)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	osID := str(body["os"])
+	if osID == "" {
+		fail(w, 400, "镜像为必填")
+		return
+	}
+	// 选项已拉取时必须命中已知镜像，防止写入无效值；选项未拉取时放行（重建时厂商会校验）。
+	name := osID
+	if opts := s.store.GetOptions(providerID); opts != nil && len(opts.OS) > 0 {
+		found := false
+		for _, o := range opts.OS {
+			if o.ID == osID {
+				name, found = o.Name, true
+				break
+			}
+		}
+		if !found {
+			fail(w, 400, "镜像不存在，请先在账号页刷新选项")
+			return
+		}
+	}
+	s.store.UpdateCachedInstance(keyID, inst.ID, func(x *store.Instance) {
+		x.OS, x.OsID = name, store.OSID(osID)
+	})
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 

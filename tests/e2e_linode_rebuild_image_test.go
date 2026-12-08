@@ -6,8 +6,59 @@ import (
 	"vultr-panel/internal/store"
 )
 
-// TestLinodeRebuildFallsBackWhenImageStale 回归：重建时缓存里的镜像已被
-// Linode 下架/删除（发行版退役、私有镜像过期），API 返回 400
+// TestLinodeChangeImageAppliesOnRebuild 验证「更换镜像 → 下次重建生效」：
+// PUT /api/instances/{id}/os 写入缓存后，重建按新镜像创建；无效镜像被拒绝。
+func TestLinodeChangeImageAppliesOnRebuild(t *testing.T) {
+	h := newHarness(t)
+	h.login()
+
+	key := h.call("POST", "/api/account/tokens", map[string]string{
+		"provider": "linode", "label": "change-image", "apiKey": "linode-token-change",
+	})
+	keyID := str(key["id"])
+
+	// 拉取选项（PUT 镜像校验依赖已缓存的镜像列表）
+	h.call("GET", "/api/account/options?provider=linode", nil)
+
+	create := h.call("POST", "/api/account/instances", map[string]any{
+		"keyId": keyID, "region": "us-east", "plan": "g6-nanode-1",
+		"os": "linode/debian12", "label": "change-inst", "password": "TestPass123!",
+	})
+	task := h.waitTask(str(create["taskId"]), "创建")
+	instanceID := str(task["instanceId"])
+	if instanceID == "" {
+		t.Fatalf("创建未产生实例: %v", task)
+	}
+
+	// 无效镜像应被拒绝（选项已拉取，必须命中已知镜像）
+	if st := h.doStatus("PUT", "/api/instances/"+instanceID+"/os", map[string]string{"os": "linode/ghost"}); st != 400 {
+		t.Fatalf("无效镜像应被拒绝（400），got %d", st)
+	}
+
+	// 更换镜像 → 缓存即时更新
+	h.call("PUT", "/api/instances/"+instanceID+"/os", map[string]string{"os": "linode/ubuntu24.04"})
+	list := h.call("GET", "/api/instances", nil)
+	inst := list["instances"].([]any)[0].(map[string]any)
+	if str(inst["osId"]) != "linode/ubuntu24.04" {
+		t.Fatalf("更换镜像后缓存未更新: %v", inst)
+	}
+
+	// 重建应使用新镜像
+	rb := h.call("POST", "/api/instances/"+instanceID+"/rebuild", nil)
+	task = h.waitTask(str(rb["taskId"]), "重建")
+	if task["state"] != "done" {
+		t.Fatalf("更换镜像后重建失败: %v", task)
+	}
+	newID := str(task["instanceId"])
+	list = h.call("GET", "/api/instances", nil)
+	inst = list["instances"].([]any)[0].(map[string]any)
+	if str(inst["id"]) != newID || str(inst["osId"]) != "linode/ubuntu24.04" {
+		t.Fatalf("重建未使用新镜像: %v", inst)
+	}
+}
+
+// TestLinodeRebuildFallsBackWhenImageStale 回归：重建时缓存里的镜像已被 Linode
+// 下架/删除（发行版退役、私有镜像过期），API 返回 400
 // "image is not valid"。修复前：重建直接失败，旧实例已删、新实例建不出，
 // 用户只能手动重建。修复后：自动回退到当前可用的默认发行版镜像完成重建，
 // 并在任务步骤里明示镜像被替换。

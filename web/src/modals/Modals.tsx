@@ -148,11 +148,12 @@ function ManageModal({ id }: { id: string }) {
   const password = async () => { closeModal(); openModal('password', { id }) }
   const selfheal = async () => { closeModal(); openModal('selfheal', { id }) }
   const ddns = async () => { closeModal(); openModal('ddns', { id }) }
+  const changeOs = async () => { closeModal(); openModal('os', { id }) }
   const rebuild = () => confirm({
     title: '重建实例',
     danger: true,
     confirmText: '重建',
-    message: '将销毁当前实例并按原配置重建（新 IP）。自愈配置与开机脚本会保留。',
+    message: '将销毁当前实例并按当前配置重建（新 IP）。自愈配置与开机脚本会保留。',
     onConfirm: async () => {
       try { const d = await api<{ message?: string }>('POST', `/api/instances/${encodeURIComponent(id)}/rebuild`); pushToast(d.message || '已开始重建') }
       catch (e) { pushToast((e as Error).message, true) }
@@ -176,9 +177,43 @@ function ManageModal({ id }: { id: string }) {
         <Button onClick={password}>root 密码</Button>
         <Button onClick={selfheal}>自愈</Button>
         <Button onClick={ddns}>DDNS</Button>
+        <Button onClick={changeOs}>更换镜像</Button>
         <Button onClick={rebuild}>重建</Button>
         <Button variant="danger" onClick={del}>删除</Button>
       </div>
+    </ModalShell>
+  )
+}
+
+// ---------- 更换镜像 ----------
+
+function OsModal({ id }: { id: string }) {
+  const { closeModal, pushToast, instances, options, loadOptions } = useApp()
+  const provider = providerOf(instances.find((i) => i.id === id)?.provider)
+  const [os, setOs] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => { if (provider) loadOptions(provider.id) }, [provider, loadOptions])
+  const save = async () => {
+    if (!os) { pushToast('请选择镜像', true); return }
+    setBusy(true)
+    try {
+      await api('PUT', `/api/instances/${encodeURIComponent(id)}/os`, { os })
+      pushToast('镜像已更新，下次重建生效')
+      closeModal()
+    } catch (e) { pushToast((e as Error).message, true) }
+    finally { setBusy(false) }
+  }
+  const osList = (options[provider?.id || 'vultr']?.os || []) as { id: string; name: string; family: string }[]
+  return (
+    <ModalShell onClose={closeModal}>
+      <h2>更换镜像</h2>
+      <Field label="系统镜像" hint="修改后下次重建实例将使用新镜像；当前实例不受影响，需重建才生效">
+        <Select value={os} onChange={(e) => setOs(e.target.value)} disabled={busy || !options[provider?.id || 'vultr']}>
+          <option value="">选择系统</option>
+          {osGroups(osList).flatMap((g) => g.items.map((o) => <option key={o.id} value={o.id}>{o.name}</option>))}
+        </Select>
+      </Field>
+      <ModalFoot><Button onClick={closeModal}>取消</Button><Button variant="primary" disabled={busy} onClick={save}>保存</Button></ModalFoot>
     </ModalShell>
   )
 }
@@ -508,6 +543,7 @@ export function ModalHost() {
     case 'password': return <PasswordModal id={id} />
     case 'selfheal': return <SelfHealModal id={id} />
     case 'ddns': return <DdnsModal id={id} />
+    case 'os': return <OsModal id={id} />
     case 'replacement': return <ReplacementModal keyId={keyId} />
     case 'addkey': return <AddKeyModal />
     case 'cf': return <CfModal />
