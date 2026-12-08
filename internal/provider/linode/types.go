@@ -63,6 +63,14 @@ type Transfer struct {
 	BytesTotal int64   `json:"bytes_total"`
 }
 
+// Disk is one entry of GET /v4/linode/instances/{id}/disks.
+type Disk struct {
+	ID     int    `json:"id"`
+	Label  string `json:"label"`
+	Size   int    `json:"size"`   // MB
+	Status string `json:"status"` // ready / not created / etc.
+}
+
 // CreateOptions is the subset of POST /v4/linode/instances used by the panel.
 // Requires at least one of RootPass / AuthorizedKeys for authentication.
 type CreateOptions struct {
@@ -131,8 +139,8 @@ func (i InstanceIPs) SLAACv6() string { return i.IPv6.SLAAC.Address }
 // Account mirrors the subset of GET /v4/account used by the panel.
 // Balance is the current amount owed (positive = amount due).
 type Account struct {
-	Balance           float64     `json:"balance"`            // 当前欠费(正数=欠款)
-	BalanceUninvoiced float64     `json:"balance_uninvoiced"` // 未出账金额
+	Balance           float64     `json:"balance"`            // 已开票欠款(正数=欠费)；未出账的当月用量在 balance_uninvoiced，不拦创建
+	BalanceUninvoiced float64     `json:"balance_uninvoiced"` // 当月已产生未开票用量（非欠款，不计入可用额度）
 	Company           string      `json:"company"`
 	Email             string      `json:"email"`
 	ActivePromotions  []Promotion `json:"active_promotions"` // 赠金（促销抵扣）列表

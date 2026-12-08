@@ -67,8 +67,9 @@ func (m *Module) Account(ctx context.Context, token string) (provider.Account, e
 		Balance:        acct.Balance,
 		PendingCharges: acct.BalanceUninvoiced,
 		Credit:         credit,
-		// Linode：balance 是欠款（正数=欠费），赠金可抵扣。
-		Available:      credit - acct.Balance - acct.BalanceUninvoiced,
+		// Linode：只有已开票的 balance（正数=欠费）拦创建；balance_uninvoiced
+		// 是当月未开票用量，不算欠款，不计入可用额度（否则天天误报欠费）。
+		Available:      credit - acct.Balance,
 		AvailableKnown: true,
 		Email:          acct.Email,
 		Name:           acct.Company,
