@@ -27,10 +27,6 @@ import (
 	"vultr-panel/internal/store"
 )
 
-const (
-	rebuildCooldown = 15 * time.Minute
-)
-
 func today() string { return time.Now().UTC().Format("2006-01-02") }
 
 // Deps 是监测所需的依赖注入。
@@ -100,7 +96,9 @@ func (m *Monitor) CheckOne(cfg *store.SelfHealConfig, force bool) map[string]any
 		if cfg.IntervalSec > 0 && now-cfg.LastCheckAt < int64(cfg.IntervalSec)*1000 {
 			return nil
 		}
-		if now-cfg.LastActionAt < rebuildCooldown.Milliseconds() {
+		// 重建任务进行中（IsBusy 覆盖删机+创建+就绪等待全程）：跳过，
+		// 避免对同一旧实例二次触发重建造成双份计费；不靠时间冷却兜底。
+		if m.deps.IsBusy != nil && m.deps.IsBusy(cfg.InstanceID) {
 			return nil
 		}
 	}
