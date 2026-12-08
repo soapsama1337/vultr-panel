@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -37,6 +38,11 @@ func (c *Client) DeleteInstance(ctx context.Context, id int) error {
 	}
 	for _, d := range disks {
 		if err := c.DeleteDisk(ctx, d.ID); err != nil {
+			// 404 = 磁盘已不存在（并发删除/已清理过），视为已删除，不算失败
+			var de *APIError
+			if errors.As(err, &de) && de.StatusCode == http.StatusNotFound {
+				continue
+			}
 			return fmt.Errorf("linode api: 删除磁盘 %d 失败: %w", d.ID, err)
 		}
 	}

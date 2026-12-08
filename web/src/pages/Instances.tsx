@@ -193,8 +193,7 @@ function InstanceTable({ rows }: { rows: Instance[] }) {
           return (
           <tr key={i.id}>
             <td>
-              <div className="cell-main">{i.label || i.id}</div>
-              <div className="cell-sub mono">{i.id}</div>
+              <div className="cell-main" title={`ID: ${i.id}`}>{i.label || i.id}</div>
             </td>
             <td>
               {statusPill(i)}

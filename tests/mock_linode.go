@@ -187,6 +187,10 @@ func (m *MockLinode) handle(w http.ResponseWriter, r *http.Request) {
 				items = append(items, d)
 			}
 		}
+		if strings.Contains(token, "GHOSTDISK") {
+			// 模拟「列表里有、删的时候已不存在」的幽灵磁盘（并发删除/已清理）
+			items = append(items, map[string]any{"id": float64(999999), "label": "Ghost Disk", "size": float64(1024), "status": "ready"})
+		}
 		writeLinodePage(w, items)
 	case strings.HasPrefix(path, "/linode/disks/"):
 		if r.Method != http.MethodDelete {
@@ -194,6 +198,10 @@ func (m *MockLinode) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		did, _ := strconv.Atoi(strings.TrimPrefix(path, "/linode/disks/"))
+		if _, ok := m.disks[token][did]; !ok {
+			writeJSON2(w, 404, map[string]any{"errors": []map[string]any{{"reason": "Not found"}}})
+			return
+		}
 		delete(m.disks[token], did)
 		writeJSON2(w, 200, map[string]any{})
 	case strings.HasPrefix(path, "/linode/instances/"):
