@@ -18,6 +18,7 @@ import (
 type MockLinode struct {
 	mu       sync.Mutex
 	spaces   map[string]map[int]map[string]any
+	disks    map[string]map[int]map[string]any // diskID → disk（含 _instance 归属）
 	nextID   map[string]int
 	getCount map[int]int
 	seq      int
@@ -28,6 +29,7 @@ type MockLinode struct {
 func NewMockLinode() *MockLinode {
 	return &MockLinode{
 		spaces:   map[string]map[int]map[string]any{},
+		disks:    map[string]map[int]map[string]any{},
 		nextID:   map[string]int{},
 		getCount: map[int]int{},
 	}
@@ -73,22 +75,34 @@ func (m *MockLinode) handle(w http.ResponseWriter, r *http.Request) {
 	if m.spaces[token] == nil {
 		m.spaces[token] = map[int]map[string]any{}
 	}
+	if m.disks[token] == nil {
+		m.disks[token] = map[int]map[string]any{}
+	}
 	instances := m.spaces[token]
 
 	switch {
 	case path == "/account":
-		balance := 0.0
-		if strings.Contains(token, "POOR") {
+		balance, uninvoiced := 0.0, 0.0
+		switch {
+		case strings.Contains(token, "POOR"):
 			balance = 500
+		case strings.Contains(token, "DEBT"):
+			balance = 1.42
+		case strings.Contains(token, "UNINV"):
+			uninvoiced = 1.42
+		}
+		activePromos := []map[string]any{{
+			"summary": "Promo Credit", "credit_remaining": "50.00",
+			"expire_dt":    time.Now().AddDate(0, 1, 0).Format("2006-01-02"),
+			"service_type": "all",
+		}}
+		if strings.Contains(token, "NOPROMO") {
+			activePromos = nil
 		}
 		writeJSON2(w, 200, map[string]any{
-			"balance": balance, "balance_uninvoiced": 0,
+			"balance": balance, "balance_uninvoiced": uninvoiced,
 			"company": "Mock Linode", "email": "mock@example.com",
-			"active_promotions": []map[string]any{{
-				"summary": "Promo Credit", "credit_remaining": "50.00",
-				"expire_dt":    time.Now().AddDate(0, 1, 0).Format("2006-01-02"),
-				"service_type": "all",
-			}},
+			"active_promotions": activePromos,
 		})
 	case path == "/regions":
 		writeLinodePage(w, []map[string]any{
@@ -159,8 +173,29 @@ func (m *MockLinode) handle(w http.ResponseWriter, r *http.Request) {
 				"specs": map[string]any{"vcpus": 1, "memory": 1024, "disk": 25600, "transfer": 2000, "gpus": 0},
 			}
 			instances[id] = inst
+			m.disks[token][id+100000] = map[string]any{
+				"id": float64(id + 100000), "label": "Arch Disk (" + label + ")",
+				"size": float64(25600), "status": "ready", "_instance": float64(id),
+			}
 			writeJSON2(w, 200, inst)
 		}
+	case strings.HasSuffix(path, "/disks") && strings.HasPrefix(path, "/linode/instances/"):
+		instID, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(path, "/linode/instances/"), "/disks"))
+		items := []map[string]any{}
+		for _, d := range m.disks[token] {
+			if int(d["_instance"].(float64)) == instID {
+				items = append(items, d)
+			}
+		}
+		writeLinodePage(w, items)
+	case strings.HasPrefix(path, "/linode/disks/"):
+		if r.Method != http.MethodDelete {
+			writeJSON2(w, 405, map[string]any{"errors": []map[string]any{{"reason": "method not allowed"}}})
+			return
+		}
+		did, _ := strconv.Atoi(strings.TrimPrefix(path, "/linode/disks/"))
+		delete(m.disks[token], did)
+		writeJSON2(w, 200, map[string]any{})
 	case strings.HasPrefix(path, "/linode/instances/"):
 		rest := strings.TrimPrefix(path, "/linode/instances/")
 		parts := strings.Split(rest, "/")
