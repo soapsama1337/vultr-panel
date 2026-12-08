@@ -84,6 +84,7 @@ type Instance struct {
 	Disk            int      `json:"disk"`
 	Tags            []string `json:"tags"`
 	DateCreated     string   `json:"dateCreated"`
+	SpentBase       float64  `json:"spentBase"` // 重建累计的已花费基数（估算口径）
 	FirewallGroupID string   `json:"firewallGroupId"`
 	Features        []string `json:"features"`
 	MonthlyCost     float64  `json:"monthlyCost"`

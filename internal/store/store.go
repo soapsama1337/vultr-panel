@@ -214,6 +214,9 @@ type Instance struct {
 	Disk            int      `json:"disk"`
 	Tags            []string `json:"tags"`
 	DateCreated     string   `json:"dateCreated"`
+	// SpentBase 是重建累计的已花费基数（估算口径）：重建时把旧实例当时的
+	// 已花费结转到新实例，避免「已花费」在新实例上从零重算。
+	SpentBase       float64  `json:"spentBase"`
 	FirewallGroupID string   `json:"firewallGroupId"`
 	Features        []string `json:"features"`
 	// 以下字段仅用于 API 响应；缓存写入时保持零值。

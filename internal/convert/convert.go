@@ -33,7 +33,7 @@ func StoreInstance(p provider.Instance, providerID, keyID, keyLabel string, sshP
 		Region: p.Region, Plan: p.Plan, OS: p.OS, OsID: store.OSID(p.OSID),
 		MainIP: p.MainIP, V4: p.V4, V6: p.V6,
 		VcpuCount: p.VcpuCount, Ram: p.Ram, Disk: p.Disk,
-		Tags: p.Tags, DateCreated: p.DateCreated,
+		Tags: p.Tags, DateCreated: p.DateCreated, SpentBase: p.SpentBase,
 		FirewallGroupID: p.FirewallGroupID, Features: p.Features,
 		SSHCommand: SSHCommand(p, sshPort),
 		KeyID:      keyID, KeyLabel: keyLabel, Provider: providerID,
@@ -49,7 +49,7 @@ func ToProvider(x store.Instance) provider.Instance {
 		Region: x.Region, Plan: x.Plan, OS: x.OS, OSID: string(x.OsID),
 		MainIP: x.MainIP, V4: x.V4, V6: x.V6,
 		VcpuCount: x.VcpuCount, Ram: x.Ram, Disk: x.Disk,
-		Tags: x.Tags, DateCreated: x.DateCreated,
+		Tags: x.Tags, DateCreated: x.DateCreated, SpentBase: x.SpentBase,
 		FirewallGroupID: x.FirewallGroupID, Features: x.Features,
 	}
 }

@@ -786,14 +786,14 @@ func (s *Server) handleListInstances(w http.ResponseWriter, r *http.Request) {
 			}
 			if cost, ok := p[inst.Plan]; ok {
 				public["monthlyCost"] = cost
-				// 已花费是估算：按套餐月费 × 实例存在时长折算（720 小时 = 30 天）。
+				// 已花费是估算：重建累计基数 + 套餐月费 × 本段存在时长（720 小时 = 30 天）。
 				// 三家厂商关机都照常计费，所以用创建至今的时长，而不是运行时长。
 				if created, ok := parseCreatedAt(inst.DateCreated); ok {
 					now := time.Now().UTC()
 					if created.Before(now) {
-						public["spentCost"] = cost * now.Sub(created).Hours() / 720
+						public["spentCost"] = inst.SpentBase + cost*now.Sub(created).Hours()/720
 					} else {
-						public["spentCost"] = 0.0
+						public["spentCost"] = inst.SpentBase
 					}
 					monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 					since := monthStart

@@ -441,11 +441,12 @@ func (m *Manager) runRebuild(t *Task, oldID string, overrides map[string]any) {
 	}
 	// 新实例已创建：立即迁移本地配置（密码/脚本/自愈/DDNS）与缓存，再等就绪。
 	// 等待失败也不能把配置留在已删除的旧实例 ID 上。
-	m.migrateInstanceConfig(t, module, oldID, oldPw, script, res)
+	m.migrateInstanceConfig(t, module, old, oldID, oldPw, script, &res)
 	final, err := m.waitReady(module, token, res.Instance.ID, t)
 	if err != nil {
 		// 失败边缘最后确认：瞬时 API 错误/超时边缘，实例可能其实已就绪
 		if last, lerr := module.GetInstance(context.Background(), token, res.Instance.ID); lerr == nil && last.Running() {
+			last.SpentBase = res.Instance.SpentBase // 云端拉回的实例不带本地结转基数
 			res.Instance = last
 			m.finishRebuild(t, module, res)
 			return
@@ -455,6 +456,7 @@ func (m *Manager) runRebuild(t *Task, oldID string, overrides map[string]any) {
 		m.failWait(t, "rebuild", res.Instance, err)
 		return
 	}
+	final.SpentBase = res.Instance.SpentBase // 云端拉回的实例不带本地结转基数
 	res.Instance = final
 	m.finishRebuild(t, module, res)
 }
@@ -492,11 +494,12 @@ func (m *Manager) runRecreate(t *Task, oldID string) {
 		m.failRecreate(t, err)
 		return
 	}
-	m.migrateInstanceConfig(t, module, oldID, oldPw, script, res)
+	m.migrateInstanceConfig(t, module, old, oldID, oldPw, script, &res)
 	final, err := m.waitReady(module, token, res.Instance.ID, t)
 	if err != nil {
 		// 失败边缘最后确认：瞬时 API 错误/超时边缘，实例可能其实已就绪
 		if last, lerr := module.GetInstance(context.Background(), token, res.Instance.ID); lerr == nil && last.Running() {
+			last.SpentBase = res.Instance.SpentBase // 云端拉回的实例不带本地结转基数
 			res.Instance = last
 			m.finishRebuild(t, module, res)
 			return
@@ -505,6 +508,7 @@ func (m *Manager) runRecreate(t *Task, oldID string) {
 		m.failWait(t, "recreate", res.Instance, err)
 		return
 	}
+	final.SpentBase = res.Instance.SpentBase // 云端拉回的实例不带本地结转基数
 	res.Instance = final
 	m.finishRebuild(t, module, res)
 }
@@ -521,13 +525,49 @@ func (m *Manager) resolveOld(module provider.Module, token, keyID, oldID string)
 	return module.GetInstance(context.Background(), token, oldID)
 }
 
+// parseCreated 解析实例创建时间（与 server.parseCreatedAt 同口径）。
+func parseCreated(s string) (time.Time, bool) {
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05", "2006-01-02T15:04:05.999999999"} {
+		if ts, err := time.Parse(layout, s); err == nil {
+			return ts, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// planPrice 从选项缓存查套餐月费（重建结转已花费用），取不到返回 0。
+func (m *Manager) planPrice(providerID, plan string) float64 {
+	opts := m.deps.Store.GetOptions(providerID)
+	if opts == nil {
+		return 0
+	}
+	for _, p := range opts.Plans {
+		if p.ID == plan {
+			return p.Price
+		}
+	}
+	return 0
+}
+
 // migrateInstanceConfig 把旧实例的本地配置迁移到新实例（密码/脚本/自愈/DDNS）并更新缓存。
 // 新实例创建成功后必须立即调用：旧实例此时已销毁，配置再留在旧 ID 上就等于丢失。
-func (m *Manager) migrateInstanceConfig(t *Task, module provider.Module, oldID, oldPw, script string, res provider.CreateResult) {
+// SpentBase：把旧实例当时的已花费结转到新实例，已花费估算跨重建连续累计。
+func (m *Manager) migrateInstanceConfig(t *Task, module provider.Module, old provider.Instance, oldID, oldPw, script string, res *provider.CreateResult) {
 	d := m.deps
 	newID := res.Instance.ID
 	oldIK := instanceKey(module.ID(), oldID)
 	newIK := instanceKey(module.ID(), newID)
+
+	// 结转已花费：旧实例基数 + 旧套餐月费 × 旧实例存在时长（取不到价格时只结转基数）
+	if cost := m.planPrice(module.ID(), old.Plan); cost > 0 {
+		if created, ok := parseCreated(old.DateCreated); ok && created.Before(time.Now()) {
+			res.Instance.SpentBase += old.SpentBase + cost*time.Since(created).Hours()/720
+		} else {
+			res.Instance.SpentBase += old.SpentBase
+		}
+	} else {
+		res.Instance.SpentBase += old.SpentBase
+	}
 
 	password := res.Password
 	if password == "" {
