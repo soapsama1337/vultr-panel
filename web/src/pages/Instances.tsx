@@ -65,7 +65,7 @@ function SkeletonTable() {
     <table>
       <thead>
         <tr>
-          <th style={{ width: '14%' }}>实例</th><th>状态</th><th>地区</th><th>套餐</th><th>已花费</th><th>系统</th><th>公网 IP</th><th>本月流量</th>
+          <th style={{ width: '14%' }}>实例</th><th>状态</th><th>地区</th><th>套餐</th><th>已花费</th><th>系统</th><th>公网 IP</th><th>本月流量</th><th>重建</th>
           <th style={{ textAlign: 'right' }}>操作</th>
         </tr>
       </thead>
@@ -80,6 +80,7 @@ function SkeletonTable() {
             <td><div className="sk" style={{ width: 120 }} /></td>
             <td><div className="sk" style={{ width: 130 }} /></td>
             <td><div className="sk" style={{ width: 90 }} /></td>
+            <td><div className="sk" style={{ width: 60 }} /></td>
             <td style={{ textAlign: 'right' }}><div className="sk" style={{ width: 56, marginLeft: 'auto' }} /></td>
           </tr>
         ))}
@@ -177,13 +178,67 @@ function BandwidthCell({ id }: { id: string }) {
   )
 }
 
+// 重建次数是行级懒加载：本地统计接口，10 分钟缓存，失败可点重试。
+const RS_TTL = 10 * 60 * 1000
+const rsCache = new Map<string, { at: number; data?: { today: number; week: number; month: number }; error?: string }>()
+
+async function fetchRebuildStats(id: string, force = false): Promise<{ today: number; week: number; month: number }> {
+  if (force) rsCache.delete(id)
+  const hit = rsCache.get(id)
+  if (hit && Date.now() - hit.at < RS_TTL) {
+    if (hit.data) return hit.data
+    throw new Error(hit.error || '查询失败')
+  }
+  const data = await api<{ today: number; week: number; month: number }>('GET', `/api/instances/${encodeURIComponent(id)}/rebuild-stats`)
+  rsCache.set(id, { at: Date.now(), data })
+  return data
+}
+
+function RebuildStatsCell({ id }: { id: string }) {
+  const [state, setState] = useState<{ loading?: boolean; data?: { today: number; week: number; month: number }; error?: string }>(() => {
+    const hit = rsCache.get(id)
+    if (hit && Date.now() - hit.at < RS_TTL) {
+      return hit.data ? { data: hit.data } : { error: hit.error || '查询失败' }
+    }
+    return { loading: true }
+  })
+  const load = useCallback(async (force = false) => {
+    setState({ loading: true })
+    try {
+      setState({ data: await fetchRebuildStats(id, force) })
+    } catch (e) {
+      setState({ error: (e as Error).message })
+    }
+  }, [id])
+  useEffect(() => {
+    const hit = rsCache.get(id)
+    if (hit && Date.now() - hit.at < RS_TTL) return
+    void load()
+  }, [id, load])
+
+  if (state.loading) return <span className="cell-sub">查询中…</span>
+  if (state.error || !state.data) {
+    return (
+      <span className="cell-sub" style={{ cursor: 'pointer' }} title={state.error} onClick={() => load(true)}>
+        不可用 ↻
+      </span>
+    )
+  }
+  return (
+    <div title="今日 / 近 7 天 / 近 30 天重建次数">
+      <div className="mono">今日 {state.data.today}</div>
+      <div className="cell-sub">7天 {state.data.week} · 30天 {state.data.month}</div>
+    </div>
+  )
+}
+
 function InstanceTable({ rows }: { rows: Instance[] }) {
   const { powerAction, openModal, confirm, pushToast, loadInstances, options } = useApp()
   return (
     <table>
       <thead>
         <tr>
-          <th style={{ width: '14%' }}>实例</th><th>状态</th><th>地区</th><th>套餐</th><th>已花费</th><th>系统</th><th>公网 IP</th><th>本月流量</th>
+          <th style={{ width: '14%' }}>实例</th><th>状态</th><th>地区</th><th>套餐</th><th>已花费</th><th>系统</th><th>公网 IP</th><th>本月流量</th><th>重建</th>
           <th style={{ textAlign: 'right' }}>操作</th>
         </tr>
       </thead>
@@ -223,6 +278,7 @@ function InstanceTable({ rows }: { rows: Instance[] }) {
               {i.v6 && i.v6 !== i.mainIp && <div className="cell-sub">{i.v6}</div>}
             </td>
             <td><BandwidthCell id={i.id} /></td>
+            <td><RebuildStatsCell id={i.id} /></td>
             <td>
               <Menu items={[
                 { label: '开机', onSelect: () => powerAction('start', i.id) },

@@ -289,7 +289,6 @@ function PasswordModal({ id }: { id: string }) {
 function SelfHealModal({ id }: { id: string }) {
   const { closeModal, pushToast } = useApp()
   const [cfg, setCfg] = useState<{ enabled: boolean; port: number; intervalSec: number; failThreshold: number; maxRebuildPerDay: number }>({ enabled: false, port: 0, intervalSec: 60, failThreshold: 3, maxRebuildPerDay: 3 })
-  const [stats, setStats] = useState<{ today: number; week: number; month: number } | null>(null)
   const [loading, setLoading] = useState(true)
   useEffect(() => {
     let alive = true
@@ -297,9 +296,6 @@ function SelfHealModal({ id }: { id: string }) {
       .then((d) => { if (alive) setCfg(d) })
       .catch(() => {})
       .finally(() => { if (alive) setLoading(false) })
-    api<{ today: number; week: number; month: number }>('GET', `/api/instances/${encodeURIComponent(id)}/rebuild-stats`)
-      .then((d) => { if (alive) setStats(d) })
-      .catch(() => {})
     return () => { alive = false }
   }, [id])
   const save = async (check = false) => {
@@ -317,12 +313,6 @@ function SelfHealModal({ id }: { id: string }) {
         <Field label="失败阈值"><Input type="number" value={cfg.failThreshold} onChange={(e) => setCfg({ ...cfg, failThreshold: Number(e.target.value) })} disabled={loading} /></Field>
         <Field label="每日重建上限"><Input type="number" value={cfg.maxRebuildPerDay} onChange={(e) => setCfg({ ...cfg, maxRebuildPerDay: Number(e.target.value) })} disabled={loading} /></Field>
       </div>
-      {stats && (
-        <div className="cell-sub">
-          重建记录：今日 {stats.today} · 近 7 天 {stats.week} · 近 30 天 {stats.month}
-          <span style={{ cursor: 'pointer', marginLeft: 8 }} onClick={() => api<{ today: number; week: number; month: number }>('GET', `/api/instances/${encodeURIComponent(id)}/rebuild-stats`).then((d) => setStats(d)).catch(() => {})}>↻</span>
-        </div>
-      )}
       <ModalFoot start>
         <Button variant="danger" onClick={del}>删除配置</Button>
         <Button onClick={() => save(true)}>立即检测</Button>

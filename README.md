@@ -365,6 +365,7 @@ GET    /api/instances               读缓存，按账号分组
 POST   /api/instances/refresh       重新拉取
 GET    /api/instances/:id/status    实时状态
 GET    /api/instances/:id/bandwidth 本月已用流量（字节，按厂商汇总入/出；Vultr 带配额 limit）
+GET    /api/instances/:id/rebuild-stats 今日 / 近 7 天 / 近 30 天重建次数
 POST   /api/instances/:id/start|halt|reboot
 DELETE /api/instances/:id           删除（停止计费）
 POST   /api/instances/:id/rebuild   删机重建
