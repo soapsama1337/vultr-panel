@@ -1,9 +1,9 @@
-# 多云开机面板（Vultr / Linode / DigitalOcean）
+# 多云开机面板（Vultr / Linode / DigitalOcean / AWS（EC2/Lightsail））
 
 [![GitHub release](https://img.shields.io/github/v/release/soapsama1337/vultr-panel?logo=github)](https://github.com/soapsama1337/vultr-panel/releases)
 [![Stars](https://img.shields.io/github/stars/soapsama1337/vultr-panel?style=social)](https://github.com/soapsama1337/vultr-panel/stargazers)
 
-多厂商云实例管理面板：同一个面板里管理 Vultr、Linode、DigitalOcean 账号，单进程 Web 服务，编译为单静态二进制。支持开机、删机重建、被墙自动换 IP、账号异常自动替换、DDNS、Telegram 告警。
+多厂商云实例管理面板：同一个面板里管理 Vultr、Linode、DigitalOcean、AWS 账号，单进程 Web 服务，编译为单静态二进制。支持开机、删机重建、被墙自动换 IP、账号异常自动替换、DDNS、Telegram 告警。
 
 云厂商是**可插拔模块**：`internal/provider/` 下每个厂商一个包，实现统一的 `provider.Module` 契约；新增厂商只需加一个模块并在注册表登记，后端业务与前端页面自动适配。
 
@@ -24,10 +24,11 @@
 ## 功能
 
 - [x] 多用户、权限组（view / power / create / script / admin）
-- [x] 多厂商模块化：Vultr、Linode、DigitalOcean 已接入，同一面板聚合多账号实例（按厂商 + 账号分组）
+- [x] 多厂商模块化：Vultr、Linode、DigitalOcean、AWS（EC2/Lightsail）已接入，同一面板聚合多账号实例（按厂商 + 账号分组）
 - [x] 每个厂商独立的下拉选项缓存、实例配置命名空间（`provider:instanceId`），互不串数据
 - [x] Linode：创建 / 开机 / 关机 / 重启 / 删除 / 删机重建、Cloud Firewall 自动放行全部端口
 - [x] DigitalOcean：Droplet 创建 / 电源 action / 删除 / 删机重建、SSH Key、user_data
+- [x] AWS：EC2 / Lightsail 创建 / 电源操作 / 删除 / 删机重建、user_data 注入开机脚本与密码、promo 赠金码自动兑换
 - [x] 开机 / 关机 / 重启 / 删除 / 删机重建
 - [x] 创建实例，异步任务轮询到就绪
 - [x] 地区、套餐、系统镜像从官方 API 动态拉取，中文地区按大洲分组
@@ -47,7 +48,7 @@
 ## 运行要求
 
 - Go 1.26 或更高版本（go.mod 要求；依赖 `golang.org/x/crypto` 与 `github.com/gorilla/websocket`）
-- 至少一个云厂商 API Key（Vultr API Key 或 Linode PAT）
+- 至少一个云厂商 API Key（Vultr API Key、Linode PAT、DigitalOcean Token，或 AWS 访问密钥 JSON，见下方 AWS 一节）
 - 编译产物为单静态二进制（CGO 禁用），部署不需要任何运行时依赖
 
 ## 快速启动
@@ -195,6 +196,7 @@ Vultr 后台 **Account → API → Access Control** 要把面板服务器的出�
 | `VULTR_API_BASE` | `https://api.vultr.com/v2` | Vultr API 地址（可用于代理或测试） |
 | `LINODE_API_BASE` | `https://api.linode.com/v4` | Linode API 地址（可用于代理或测试） |
 | `DIGITALOCEAN_API_BASE` | `https://api.digitalocean.com/v2` | DigitalOcean API 地址（可用于代理或测试） |
+| `AWS_API_BASE` | 空（官方地址） | AWS API 地址覆盖（可用于代理或测试），命令行 `-aws-api` 优先；空 = 按服务 / region 的官方域名 |
 | `PANEL_MONITOR` | 开启 | 设为 `0` 关闭后台监测 |
 | `PANEL_MONITOR_TICK` | `60000` | 后台扫描周期（毫秒） |
 | `PANEL_INSTANCE_TICK` | `60000` | 实例守护周期（毫秒）：每分钟实时拉取实例列表，外部删除自动重建 |
@@ -334,6 +336,45 @@ API 拉取失败的那一轮不动手（绝不基于陈旧数据误重建）。�
 
 流量查询失败不影响实例列表与其他操作。
 
+## AWS（EC2 / Lightsail）
+
+### 凭证格式
+
+在「账号」页选择 AWS 厂商，凭证填一个 JSON 对象（不是单个 API Key）：
+
+```json
+{"ak":"AKIAxxxxxxxxxxxxxxxx","sk":"xxxxxxxxxxxxxxxxxxxx","region":"us-east-1","svc":"ec2","promo":"XXXX-XXXX-XXXX"}
+```
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `ak` | 是 | Access Key ID |
+| `sk` | 是 | Secret Access Key（加密存本机，前端只显示脱敏值） |
+| `region` | 否 | 区域，如 `us-east-1`；不填用面板默认区域 |
+| `svc` | 否 | 服务类型：`ec2`（默认）或 `lightsail`；不填按 `ec2` 处理。同一账号可在创建时二选一，套餐下拉即可区分将创建 EC2 还是 Lightsail 实例 |
+| `promo` | 否 | 赠金码（推广码）；填了会在健康检测时自动兑换（见下） |
+
+### 所需 IAM 权限（建议最小权限）
+
+建议给该 IAM 用户/角色只授予下列动作（按所用服务二选一即可，全部授予则 EC2 与 Lightsail 都可创建）：
+
+- EC2：`ec2:RunInstances`、`ec2:Describe*`、`ec2:StartInstances`、`ec2:StopInstances`、`ec2:RebootInstances`、`ec2:TerminateInstances`、`ec2:CreateSecurityGroup`、`ec2:AuthorizeSecurityGroupIngress`
+- Lightsail：`lightsail:CreateInstances`、`lightsail:GetInstances`、`lightsail:GetInstance`、`lightsail:StartInstance`、`lightsail:StopInstance`、`lightsail:RebootInstance`、`lightsail:DeleteInstance`
+- 通用：`sts:GetCallerIdentity`（账号可用性检测）、`ssm:GetParameter`（取最新镜像等参数）
+- 赠金：`billing:GetCredits`、`billing:RedeemCredits`（仅在填 `promo` 时需要兑换权限）
+
+实际所需动作以 AWS 控制台报错为准，权限不足时面板只会把对应操作记为失败，不会改用其它凭证。
+
+### 赠金码自动兑换
+
+凭证里填 `promo` 后，健康检测时面板调用 `billing:RedeemCredits` 兑换赠金码，并以 `billing:GetCredits` 返回的额度同步到既有的赠金监测（到期 / 耗尽判定、Telegram 告警与账号替换流程与其它厂商共用，不另起一套逻辑）。赠金到期或耗尽时若配置了替代 Token，走既有账号替换把实例迁移过去。
+
+### 套餐价格与注入方式
+
+- EC2 套餐的月价格为面板内置的**近似值**（仅用于列表预估月费用与赠金耗尽推算），不是 AWS 实时报价，实际账单以 AWS 控制台为准；
+- 开机脚本与初始密码经 cloud-init `user_data` 在创建时注入，EC2 与 Lightsail 均为同一注入方式；没有串口控制台，开机后不支持补跑脚本，重建时自动重新注入；
+- 关机（stop）不停计费，删除（terminate/delete）才停，与控制台行为一致。
+
 ## Vultr 的坑
 
 1. **关机不停计费**。`halt` 之后照样扣钱，只有 `DELETE /v2/instances/{id}` 才停。
@@ -393,6 +434,7 @@ internal/provider/ 云厂商模块契约（Module / Registry / 统一实例与�
   vultr/            Vultr 模块：API v2 客户端 + Module 适配
   linode/           Linode 模块：API v4 客户端 + Module 适配
   digitalocean/     DigitalOcean 模块：API v2 客户端 + Module 适配
+  aws/              AWS 模块：EC2 / Lightsail 客户端 + Module 适配、赠金兑换
 internal/convert/  统一实例 ↔ 持久化缓存实例的转换
 internal/store/    状态、AES-256-GCM 加密、scrypt、权限、缓存、自愈/DDNS/Cloudflare/TG通知/账号替换/事件
 internal/task/    异步任务（创建轮询、删机重建、requestId 幂等去重）
@@ -402,6 +444,8 @@ internal/cf/      Cloudflare DNS API 客户端（DDNS 同步用）
 internal/server/  HTTP 路由、鉴权中间件、各业务 handler、静态资源
 web/              前端（React + Vite，providers/ 是厂商 UI 注册表，编译进二进制）
 tests/            Go 端到端测试（自带 mock 模拟器，-race 可跑）
+  mock_aws.go       AWS 模拟器（EC2/Lightsail/计费接口）
+  e2e_aws_test.go   AWS 端到端用例（TestAWSProviderEndToEnd）
 data/             state.json + state.key（0600，已 gitignore）
 ```
 
@@ -421,6 +465,9 @@ go test -race ./tests/         # 带竞态检测
 
 - `TestLinode*`：Linode 模块端到端（注册厂商、添加账号、拉选项、刷新、创建、密码、电源、脚本、删机重建、删除清理、401 归一化）。
 - `TestDigitalOcean*`：DigitalOcean 模块端到端（注册厂商、添加账号、拉选项、刷新、创建、电源 action、删机重建、删除）。
+- `TestAWSProviderEndToEnd`：AWS 模块端到端（`tests/e2e_aws_test.go`，mock 在 `tests/mock_aws.go`）：注册厂商、添加 AWS 账号（EC2/Lightsail 同一凭证 JSON）、拉选项、刷新、创建、电源操作、删机重建、删除、赠金兑换。
+
+AWS mock 通过 `AWS_API_BASE` 环境变量或命令行 `-aws-api` 指向本地模拟器（`go test` 时自动注入），指向真实 AWS 时该变量留空、按服务 / region 走官方域名。
 
 模拟器约定：token 含 `POOR` = 额度不足账号、含 `BAD` = 凭证失效；Vultr mock 的 `/v2/probe` 是可控探测端点，`203.0.113.x` 一律判定被墙。
 
