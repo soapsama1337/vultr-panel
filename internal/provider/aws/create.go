@@ -69,6 +69,13 @@ func (m *Module) createInstance(ctx context.Context, token string, req provider.
 
 	userData := buildUserData(service, req.Script, req.Password)
 
+	// 纯密码模式（无 Script、已由 cloud-config 设置密码）时回填密码，由任务层落库，
+	// 保证后续重建能读到旧密码；脚本模式下密码未生效，不回填以免存一个无效密码。
+	createdPassword := ""
+	if req.Script == "" && req.Password != "" {
+		createdPassword = req.Password
+	}
+
 	name := req.Label
 	if name == "" {
 		name = req.Hostname
@@ -96,7 +103,7 @@ func (m *Module) createInstance(ctx context.Context, token string, req provider.
 		if err != nil {
 			return provider.CreateResult{}, err
 		}
-		return provider.CreateResult{Instance: fromEC2(inst, region)}, nil
+		return provider.CreateResult{Instance: fromEC2(inst, region), Password: createdPassword}, nil
 	}
 
 	// Lightsail：实例名只允许字母、数字与连字符；可用区取区域首字母区。
@@ -114,7 +121,7 @@ func (m *Module) createInstance(ctx context.Context, token string, req provider.
 	}
 	// 放行全部端口尽力而为，失败不阻塞创建。
 	_ = c.LSOpenAllPorts(ctx, region, lsName)
-	return provider.CreateResult{Instance: fromLightsail(inst, region)}, nil
+	return provider.CreateResult{Instance: fromLightsail(inst, region), Password: createdPassword}, nil
 }
 
 // buildUserData 构造 user_data：优先 Script——EC2 用脚本原文（无 shebang 时补 #!/bin/bash）并 base64、
