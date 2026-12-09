@@ -401,10 +401,23 @@ function AddKeyModal() {
   const [providerId, setProviderId] = useState('vultr')
   const [label, setLabel] = useState('')
   const [token, setToken] = useState('')
+  const [ak, setAk] = useState('')
+  const [sk, setSk] = useState('')
+  const [region, setRegion] = useState('')
+  const [svc, setSvc] = useState('ec2')
+  const [promo, setPromo] = useState('')
   const provider = providerOf(providerId)
   const add = async () => {
-    if (!label.trim() || !token.trim()) { pushToast('标签与 API Key 都必填', true); return }
-    try { await api('POST', '/api/account/tokens', { provider: providerId, label: label.trim(), apiKey: token.trim() }); pushToast('API Key 已添加'); closeModal(); loadAccounts() }
+    if (!label.trim()) { pushToast('标签与 API Key 都必填', true); return }
+    let apiKey: string
+    if (providerId === 'aws') {
+      if (!ak.trim() || !sk.trim()) { pushToast('Access Key ID 与 Secret Access Key 都必填', true); return }
+      apiKey = JSON.stringify({ ak: ak.trim(), sk: sk.trim(), ...(region.trim() ? { region: region.trim() } : {}), svc, ...(promo.trim() ? { promo: promo.trim() } : {}) })
+    } else {
+      if (!token.trim()) { pushToast('标签与 API Key 都必填', true); return }
+      apiKey = token.trim()
+    }
+    try { await api('POST', '/api/account/tokens', { provider: providerId, label: label.trim(), apiKey }); pushToast('API Key 已添加'); closeModal(); loadAccounts() }
     catch (e) { pushToast((e as Error).message, true) }
   }
   return (
@@ -412,7 +425,17 @@ function AddKeyModal() {
       <h2>添加云账号</h2>
       <Field label="云厂商"><Select value={providerId} onChange={(e) => setProviderId(e.target.value)}>{PROVIDERS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</Select></Field>
       <Field label="标签"><Input value={label} onChange={(e) => setLabel(e.target.value)} placeholder={`例如：${provider.name} 主账号`} /></Field>
-      <Field label="API Key" hint={provider.apiKeyHint}><Input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder={provider.apiKeyPlaceholder} /></Field>
+      {providerId === 'aws' ? (
+        <>
+          <Field label="Access Key ID"><Input value={ak} onChange={(e) => setAk(e.target.value)} /></Field>
+          <Field label="Secret Access Key"><Input type="password" value={sk} onChange={(e) => setSk(e.target.value)} /></Field>
+          <Field label="Region（可选）"><Input value={region} onChange={(e) => setRegion(e.target.value)} placeholder="us-east-1" /></Field>
+          <Field label="默认服务"><Select value={svc} onChange={(e) => setSvc(e.target.value)}><option value="ec2">EC2</option><option value="lightsail">Lightsail</option></Select></Field>
+          <Field label="赠金兑换码 promo（可选）"><Input value={promo} onChange={(e) => setPromo(e.target.value)} /></Field>
+        </>
+      ) : (
+        <Field label="API Key" hint={provider.apiKeyHint}><Input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder={provider.apiKeyPlaceholder} /></Field>
+      )}
       <ModalFoot><Button onClick={closeModal}>取消</Button><Button variant="primary" onClick={add}>添加</Button></ModalFoot>
     </ModalShell>
   )
