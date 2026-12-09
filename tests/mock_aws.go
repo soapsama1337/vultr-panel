@@ -14,7 +14,7 @@ import (
 )
 
 // MockAWS 是本地 AWS API 模拟器（离线端到端测试用，与 tests 包内其他 mock 同约定）：
-// 按 Access Key 的 Credential 隔离账号空间；AK 含 BAD → 403；AK 以 AKIA 开头或含 mock → 放行。
+// 按 Access Key 的 Credential 隔离账号空间；AK 非空才放行，AK 含 BAD → 403（与其他 mock 约定一致）。
 // 路由前缀：/ec2（Query 协议 XML）、/lightsail、/ssm、/billing（JSON）、/sts（XML）。
 type MockAWS struct {
 	mu      sync.Mutex
@@ -116,8 +116,7 @@ func (m *MockAWS) handle(w http.ResponseWriter, r *http.Request) {
 	service := awsServiceOf(path, r)
 	ak := awsAK(r.Header.Get("Authorization"))
 	upperAK := strings.ToUpper(ak)
-	valid := ak != "" && !strings.Contains(upperAK, "BAD") &&
-		(strings.HasPrefix(ak, "AKIA") || strings.Contains(strings.ToLower(ak), "mock"))
+	valid := ak != "" && !strings.Contains(upperAK, "BAD")
 	if !valid {
 		if service == "ec2" || service == "sts" {
 			writeAWSXML(w, 403, `<Response><Errors><Error><Code>AccessDenied</Code><Message>Forbidden</Message></Error></Errors><RequestID>mock-request</RequestID></Response>`)
