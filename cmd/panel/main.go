@@ -45,6 +45,7 @@ func main() {
 		vultrAPI  = flag.String("vultr-api", envOr("VULTR_API_BASE", "https://api.vultr.com/v2"), "Vultr API 地址")
 		linodeAPI = flag.String("linode-api", envOr("LINODE_API_BASE", "https://api.linode.com/v4"), "Linode API 地址")
 		doAPI     = flag.String("digitalocean-api", envOr("DIGITALOCEAN_API_BASE", "https://api.digitalocean.com/v2"), "DigitalOcean API 地址")
+		awsAPI    = flag.String("aws-api", envOr("AWS_API_BASE", ""), "AWS API 地址覆盖（空=官方按服务/region 域名，测试可指向 mock）")
 		secret    = flag.String("secret", envOr("PANEL_SECRET_KEY", os.Getenv("VULTR_PANEL_SECRET_KEY")), "加密主密钥（默认自动生成 <state>.key）")
 	)
 	flag.Parse()
@@ -68,6 +69,7 @@ func main() {
 			"vultr":        *vultrAPI,
 			"linode":       *linodeAPI,
 			"digitalocean": *doAPI,
+			"aws":          *awsAPI,
 		},
 		MonitorTickMs: envInt("PANEL_MONITOR_TICK", 60000),
 		SelfHealProbe: os.Getenv("PANEL_SELF_HEAL_PROBE"),
@@ -101,7 +103,7 @@ func main() {
 
 	go func() {
 		log.Printf("panel 已启动: http://%s:%d", *bind, *port)
-		log.Printf("云厂商 API: Vultr=%s Linode=%s DigitalOcean=%s", *vultrAPI, *linodeAPI, *doAPI)
+		log.Printf("云厂商 API: Vultr=%s Linode=%s DigitalOcean=%s AWS=%s", *vultrAPI, *linodeAPI, *doAPI, *awsAPI)
 		log.Printf("状态文件: %s", statePath)
 		if st.InitialAdminPassword() != "" {
 			log.Printf("初始管理员账号：admin / 密码：%s（请尽快登录修改）", st.InitialAdminPassword())
