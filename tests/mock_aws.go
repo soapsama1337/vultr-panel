@@ -397,10 +397,13 @@ func awsInstanceIDsFromVals(vals url.Values, includeFilter bool) []string {
 	return ids
 }
 
-// awsNameTagFromVals 从 TagSpecifications 中取 Name 标签值（键形如 TagSpecifications.1.Tags.1.Key=Name）。
+// awsNameTagFromVals 从 TagSpecification 中取 Name 标签值。
+// 真实 EC2 协议为单数命名 TagSpecification.N.Tag.M.Key/Value（键名匹配 TagSpecification.*.Tag.*.Key）；
+// 同时兼容旧后端误写的复数 .Tags. 形式，以便后端提交先后任意顺序都可用。
 func awsNameTagFromVals(vals url.Values) string {
 	for k, vs := range vals {
-		if !strings.HasSuffix(k, ".Key") || !strings.Contains(k, ".Tags.") || len(vs) == 0 {
+		if !strings.HasPrefix(k, "TagSpecification") || !strings.HasSuffix(k, ".Key") ||
+			!(strings.Contains(k, ".Tag.") || strings.Contains(k, ".Tags.")) || len(vs) == 0 {
 			continue
 		}
 		if strings.EqualFold(vs[0], "Name") {
