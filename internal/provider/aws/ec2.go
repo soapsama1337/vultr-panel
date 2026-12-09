@@ -546,7 +546,8 @@ func (c *Client) ResolveAMI(ctx context.Context, region, logical string) (string
 
 // ec2DescribeAMIByName 用 DescribeImages 兜底解析：按发行版名称模式向服务端过滤，
 // 再在结果中挑选第一个架构/状态合格（含对应发行版字样）的镜像。
-// 拥有者：al2023 与 debian-12 由 Amazon 发布（owner=amazon），Ubuntu 由 Canonical 发布（owner=099720109477）。
+// 拥有者：al2023 由 Amazon 发布（owner=amazon），Ubuntu 由 Canonical 发布（owner=099720109477），
+// Debian 12 由 Debian 官方发布（owner=136693071363）。
 func (c *Client) ec2DescribeAMIByName(ctx context.Context, region, key string) (string, error) {
 	specs := map[string]struct {
 		Owner       string
@@ -555,7 +556,7 @@ func (c *Client) ec2DescribeAMIByName(ctx context.Context, region, key string) (
 	}{
 		"al2023":     {"amazon", "al2023-ami-*-x86_64", "al2023"},
 		"ubuntu2404": {"099720109477", "ubuntu/images/hvm-ssd/ubuntu-noble-24.04-amd64-server-*", "ubuntu"},
-		"debian12":   {"amazon", "debian-12-amd64-*", "debian-12"},
+		"debian12":   {"136693071363", "debian-12-amd64-*", "debian-12"},
 	}
 	spec, ok := specs[key]
 	if !ok {
