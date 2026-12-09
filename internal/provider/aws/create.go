@@ -27,15 +27,11 @@ func (m *Module) Create(ctx context.Context, token string, req provider.CreateRe
 	return res, nil
 }
 
-// createInstance 是创建的底层实现：定服务、校验系统前缀、构造 user_data 后分发到 EC2/Lightsail。
-func (m *Module) createInstance(ctx context.Context, token string, req provider.CreateRequest) (provider.CreateResult, error) {
-	c, cred, err := m.clientFor(token)
-	if err != nil {
-		return provider.CreateResult{}, err
-	}
-
-	// 服务决定顺序：套餐前缀 → Extras["service"] → 凭证默认服务。
-	service, plan := "", req.Plan
+// resolveService 决定创建服务并校验套餐/系统：顺序为套餐前缀 → Extras["service"] → 凭证默认服务；
+// 系统带服务前缀时必须与套餐服务一致，无前缀按当前服务的裸 ID 处理（兼容旧数据）。
+// 返回服务名、去前缀后的套餐与系统 ID；套餐/系统为空视为确定性错误。
+func resolveService(req provider.CreateRequest, cred Credential) (service, plan, osID string, err error) {
+	service, plan = "", req.Plan
 	if kind, bare := splitKind(req.Plan); kind != "" {
 		service, plan = kind, bare
 	}
@@ -50,16 +46,34 @@ func (m *Module) createInstance(ctx context.Context, token string, req provider.
 	switch service {
 	case "ec2", "lightsail":
 	default:
-		return provider.CreateResult{}, fmt.Errorf("不支持的服务 %q，仅支持 ec2/lightsail", service)
+		return "", "", "", fmt.Errorf("不支持的服务 %q，仅支持 ec2/lightsail", service)
 	}
-
-	// 系统校验：带服务前缀时必须与套餐服务一致；无前缀按当前服务的裸 ID 处理（兼容旧数据）。
-	osID := req.OS
+	if plan == "" {
+		return "", "", "", fmt.Errorf("套餐为空，请先选择套餐")
+	}
+	osID = req.OS
 	if kind, bare := splitKind(req.OS); kind != "" {
 		if kind != service {
-			return provider.CreateResult{}, fmt.Errorf("所选系统与套餐服务不一致（系统为 %s，套餐为 %s）", kind, service)
+			return "", "", "", fmt.Errorf("所选系统与套餐服务不一致（系统为 %s，套餐为 %s）", kind, service)
 		}
 		osID = bare
+	}
+	if osID == "" {
+		return "", "", "", fmt.Errorf("系统为空，请先选择系统")
+	}
+	return service, plan, osID, nil
+}
+
+// createInstance 是创建的底层实现：定服务、校验系统前缀、构造 user_data 后分发到 EC2/Lightsail。
+func (m *Module) createInstance(ctx context.Context, token string, req provider.CreateRequest) (provider.CreateResult, error) {
+	c, cred, err := m.clientFor(token)
+	if err != nil {
+		return provider.CreateResult{}, err
+	}
+
+	service, plan, osID, err := resolveService(req, cred)
+	if err != nil {
+		return provider.CreateResult{}, err
 	}
 
 	region := req.Region
@@ -187,6 +201,26 @@ func sanitizeLSName(name string) string {
 
 // Rebuild 删除旧实例并以相同配置创建新实例。
 func (m *Module) Rebuild(ctx context.Context, token string, old provider.Instance, script, password string, overrides map[string]any, progress provider.Progress) (provider.CreateResult, error) {
+	req := rebuildReq(old, script, password, overrides)
+	// 删机前先校验：套餐/系统为空、系统与套餐服务不一致、EC2 镜像解析失败都是
+	// 确定性错误，必须在删除旧机之前判定，避免旧机被删后不可恢复。
+	c, cred, err := m.clientFor(token)
+	if err != nil {
+		return provider.CreateResult{}, err
+	}
+	service, _, osID, err := resolveService(req, cred)
+	if err != nil {
+		return provider.CreateResult{}, err
+	}
+	region := req.Region
+	if region == "" {
+		region = cred.RegionOr()
+	}
+	if service == "ec2" {
+		if _, err := c.ResolveAMI(ctx, region, osID); err != nil {
+			return provider.CreateResult{}, err
+		}
+	}
 	if progress != nil {
 		progress("删除旧实例", "running", "")
 	}
@@ -196,7 +230,6 @@ func (m *Module) Rebuild(ctx context.Context, token string, old provider.Instanc
 	if progress != nil {
 		progress("删除旧实例", "ok", "旧实例磁盘数据已销毁")
 	}
-	req := rebuildReq(old, script, password, overrides)
 	if progress != nil {
 		progress("以相同配置创建新实例", "running", "")
 	}
