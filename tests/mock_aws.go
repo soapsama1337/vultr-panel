@@ -329,7 +329,11 @@ func (m *MockAWS) handleEC2(w http.ResponseWriter, r *http.Request, sp *awsSpace
 		item := "<item><vpcId>vpc-default</vpcId><state>available</state><cidrBlock>172.31.0.0/16</cidrBlock><isDefault>true</isDefault><dhcpOptionsId>dopt-mock</dhcpOptionsId></item>"
 		writeAWSXML(w, 200, "<DescribeVpcsResponse "+awsEC2NS+"><requestId>mock-request</requestId><vpcSet>"+item+"</vpcSet><vpcs>"+item+"</vpcs></DescribeVpcsResponse>")
 	case "DescribeSecurityGroups":
-		item := awsSGItemXML()
+		// sgCreated 置位前安全组不存在：返回空列表，让后端走 Create/Authorize 路径。
+		item := ""
+		if sp.sgCreated {
+			item = awsSGItemXML()
+		}
 		writeAWSXML(w, 200, "<DescribeSecurityGroupsResponse "+awsEC2NS+"><requestId>mock-request</requestId><securityGroupInfo>"+item+"</securityGroupInfo><securityGroups>"+item+"</securityGroups></DescribeSecurityGroupsResponse>")
 	case "CreateSecurityGroup":
 		sp.sgCreated = true
