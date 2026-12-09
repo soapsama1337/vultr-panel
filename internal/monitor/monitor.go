@@ -819,15 +819,27 @@ func (m *Monitor) creditTick() {
 		if err != nil {
 			continue
 		}
+		label := k.Label
+		if label == "" {
+			label = "****" + k.Tail
+		}
+		// 尽力领取赠金（去重由模块负责）；失败忽略，不影响后续账号检查
+		if claimer, ok := module.(provider.CreditsClaimer); ok {
+			if promos, cerr := claimer.ClaimCredits(context.Background(), token); cerr == nil && len(promos) > 0 {
+				total := 0.0
+				for _, p := range promos {
+					total += p.CreditRemaining
+				}
+				if total > 0 {
+					m.deps.Store.AddEvent("credit", "info", fmt.Sprintf("账号「%s」自动领取赠金成功，共 $%.2f", label, total))
+				}
+			}
+		}
 		acc, err := module.Account(context.Background(), token)
 		if err != nil {
 			continue // 账号级检测失败在账号组/健康检查里体现，不重复告警
 		}
 		available := acc.Available
-		label := k.Label
-		if label == "" {
-			label = "****" + k.Tail
-		}
 		// 0) 赠金消耗折算（每小时一次）：预估已消耗 += 月费 × 小时 / 720
 		if m.deps.MonthlyBurn != nil && k.PromoTotal > 0 {
 			base := k.LastAccrueAt
