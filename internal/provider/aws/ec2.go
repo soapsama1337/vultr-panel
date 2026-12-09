@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
 
 // EC2Instance 是 EC2 实例在面板内的统一形状（ID 不含服务前缀，前缀由 module 层拼装）。
@@ -214,6 +215,7 @@ type ec2ImageXML struct {
 	Name         string `xml:"name"`
 	Architecture string `xml:"architecture"`
 	State        string `xml:"state"`
+	CreationDate string `xml:"creationDate"`
 }
 
 type ec2DescribeImagesResponse struct {
@@ -545,7 +547,7 @@ func (c *Client) ResolveAMI(ctx context.Context, region, logical string) (string
 }
 
 // ec2DescribeAMIByName 用 DescribeImages 兜底解析：按发行版名称模式向服务端过滤，
-// 再在结果中挑选第一个架构/状态合格（含对应发行版字样）的镜像。
+// 再在架构/状态合格的镜像中挑选 CreationDate 最新者（含对应发行版字样者优先）。
 // 拥有者：al2023 由 Amazon 发布（owner=amazon），Ubuntu 由 Canonical 发布（owner=099720109477），
 // Debian 12 由 Debian 官方发布（owner=136693071363）。
 func (c *Client) ec2DescribeAMIByName(ctx context.Context, region, key string) (string, error) {
@@ -584,16 +586,49 @@ func (c *Client) ec2DescribeAMIByName(ctx context.Context, region, key string) (
 		stateOK := im.State == "" || im.State == "available"
 		return im.ImageID != "" && archOK && stateOK
 	}
+	// 合格镜像中取 CreationDate 最新者；日期不可解析者排后，全部不可解析时保持返回顺序取第一个。
+	pickLatest := func(cands []ec2ImageXML) string {
+		parseDate := func(s string) (time.Time, bool) {
+			for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05.000Z07:00", "2006-01-02"} {
+				if t, err := time.Parse(layout, s); err == nil {
+					return t, true
+				}
+			}
+			return time.Time{}, false
+		}
+		best := ""
+		var bestTime time.Time
+		bestOK := false
+		for _, im := range cands {
+			t, ok := parseDate(im.CreationDate)
+			if best == "" {
+				best, bestTime, bestOK = im.ImageID, t, ok
+				continue
+			}
+			if ok && (!bestOK || t.After(bestTime)) {
+				best, bestTime, bestOK = im.ImageID, t, true
+			}
+		}
+		return best
+	}
+	var matched []ec2ImageXML
 	for _, im := range images {
 		if eligible(im) && strings.Contains(strings.ToLower(im.Name), spec.Keyword) {
-			return im.ImageID, nil
+			matched = append(matched, im)
 		}
 	}
-	// 服务端已按 name 模式过滤时，名称字段缺失的合格镜像亦可接受，取第一个。
+	if len(matched) > 0 {
+		return pickLatest(matched), nil
+	}
+	// 服务端已按 name 模式过滤时，名称字段缺失的合格镜像亦可接受，同样取最新者。
+	var anyEligible []ec2ImageXML
 	for _, im := range images {
 		if eligible(im) {
-			return im.ImageID, nil
+			anyEligible = append(anyEligible, im)
 		}
+	}
+	if len(anyEligible) > 0 {
+		return pickLatest(anyEligible), nil
 	}
 	return "", fmt.Errorf("aws ec2: DescribeImages 未找到逻辑镜像 %s 的可用 x86_64 镜像", key)
 }
