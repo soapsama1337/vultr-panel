@@ -555,7 +555,7 @@ func (c *Client) ec2DescribeAMIByName(ctx context.Context, region, key string) (
 		Keyword     string
 	}{
 		"al2023":     {"amazon", "al2023-ami-*-x86_64", "al2023"},
-		"ubuntu2404": {"099720109477", "ubuntu/images/hvm-ssd/ubuntu-noble-24.04-amd64-server-*", "ubuntu"},
+		"ubuntu2404": {"099720109477", "ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-*", "ubuntu"},
 		"debian12":   {"136693071363", "debian-12-amd64-*", "debian-12"},
 	}
 	spec, ok := specs[key]
