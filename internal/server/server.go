@@ -25,6 +25,7 @@ import (
 	"vultr-panel/internal/monitor"
 	"vultr-panel/internal/probe"
 	"vultr-panel/internal/provider"
+	"vultr-panel/internal/provider/aws"
 	"vultr-panel/internal/provider/digitalocean"
 	"vultr-panel/internal/provider/linode"
 	"vultr-panel/internal/provider/vultr"
@@ -68,6 +69,7 @@ func New(cfg Config, st *store.Store) (*Server, error) {
 		vultr.NewModule(cfg.ProviderAPIBase["vultr"]),
 		linode.NewModule(cfg.ProviderAPIBase["linode"]),
 		digitalocean.NewModule(cfg.ProviderAPIBase["digitalocean"]),
+		aws.NewModule(cfg.ProviderAPIBase["aws"]),
 	)
 	// 探测接口默认走国内 ipcheck API；PANEL_SELF_HEAL_PROBE 可覆盖
 	selfHealProbe := cfg.SelfHealProbe
