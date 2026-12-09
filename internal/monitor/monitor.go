@@ -66,10 +66,13 @@ type Monitor struct {
 	// recreating 记录正在自动重建的实例（key=实例 ID，value=开始时间），
 	// 防止同一实例并发重复重建；TTL 后允许重试。
 	recreating map[string]int64
+	// lastClaimTotal 记录各账号上次已记事件的赠金总额（key=账号 ID），
+	// 仅总额首次出现或增加时记事件，避免每 tick 重复刷屏（重启后至多重记一条）。
+	lastClaimTotal map[string]float64
 }
 
 func New(d Deps) *Monitor {
-	return &Monitor{deps: d, replacing: map[string]bool{}, recreating: map[string]int64{}}
+	return &Monitor{deps: d, replacing: map[string]bool{}, recreating: map[string]int64{}, lastClaimTotal: map[string]float64{}}
 }
 
 // keyLabelOf 账号显示名。
@@ -823,15 +826,23 @@ func (m *Monitor) creditTick() {
 		if label == "" {
 			label = "****" + k.Tail
 		}
-		// 尽力领取赠金（去重由模块负责）；失败忽略，不影响后续账号检查
+		// 尽力领取赠金（领取去重由模块负责）；失败忽略，不影响后续账号检查。
+		// 与紧随的 Account 会重复调厂商 API，靠模块内短时缓存消除（依赖 T08），本层不处理。
+		if m.lastClaimTotal == nil {
+			m.lastClaimTotal = map[string]float64{}
+		}
 		if claimer, ok := module.(provider.CreditsClaimer); ok {
 			if promos, cerr := claimer.ClaimCredits(context.Background(), token); cerr == nil && len(promos) > 0 {
 				total := 0.0
 				for _, p := range promos {
 					total += p.CreditRemaining
 				}
+				// 仅总额首次出现或较上次增加时记事件（模块去重后仍返回全量列表，不能每 tick 都记）
 				if total > 0 {
-					m.deps.Store.AddEvent("credit", "info", fmt.Sprintf("账号「%s」自动领取赠金成功，共 $%.2f", label, total))
+					if prev, seen := m.lastClaimTotal[k.ID]; !seen || total > prev {
+						m.lastClaimTotal[k.ID] = total
+						m.deps.Store.AddEvent("credit", "info", fmt.Sprintf("账号「%s」自动领取赠金成功，共 $%.2f", label, total))
+					}
 				}
 			}
 		}
