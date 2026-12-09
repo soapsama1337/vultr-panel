@@ -266,6 +266,12 @@ type BandwidthReader interface {
 	Bandwidth(ctx context.Context, token, id string) (Bandwidth, error)
 }
 
+// CreditsClaimer 是可选接口：模块可在账号状态检查/监测时尽力自动领取（兑换）赠金并返回当前赠金列表。
+// 不支持的厂商不实现该接口即可，核心只做类型断言。
+type CreditsClaimer interface {
+	ClaimCredits(ctx context.Context, token string) ([]Promotion, error)
+}
+
 // Registry 是按注册顺序保存模块的注册表。
 type Registry struct {
 	modules map[string]Module
