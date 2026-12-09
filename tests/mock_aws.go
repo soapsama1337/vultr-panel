@@ -339,7 +339,7 @@ func (m *MockAWS) handleEC2(w http.ResponseWriter, r *http.Request, sp *awsSpace
 		writeAWSXML(w, 200, "<AuthorizeSecurityGroupIngressResponse "+awsEC2NS+"><requestId>mock-request</requestId><return>true</return></AuthorizeSecurityGroupIngressResponse>")
 	case "DescribeKeyPairs":
 		item := "<item><keyName>mock-key</keyName><keyFingerprint>mock-fingerprint</keyFingerprint><keyPairId>key-mock</keyPairId></item>"
-		writeAWSXML(w, 200, "<DescribeKeyPairsResponse "+awsEC2NS+"><requestId>mock-request</requestId><keySet>"+item+item+"</keySet></DescribeKeyPairsResponse>")
+		writeAWSXML(w, 200, "<DescribeKeyPairsResponse "+awsEC2NS+"><requestId>mock-request</requestId><keySet>"+item+"</keySet></DescribeKeyPairsResponse>")
 	case "DescribeImages":
 		item := "<item><imageId>ami-0mock1234</imageId><imageLocation>mock</imageLocation><state>available</state><imageType>machine</imageType><architecture>x86_64</architecture><name>mock-image</name></item>"
 		writeAWSXML(w, 200, "<DescribeImagesResponse "+awsEC2NS+"><requestId>mock-request</requestId><imagesSet>"+item+"</imagesSet><imageSet>"+item+"</imageSet></DescribeImagesResponse>")
