@@ -27,6 +27,11 @@ import (
 	"vultr-panel/internal/store"
 )
 
+const (
+	// rebuildCooldown 实例启动成功后的探测冷却：等服务完全起来再判定被墙
+	rebuildCooldown = 2 * time.Minute
+)
+
 func today() string { return time.Now().UTC().Format("2006-01-02") }
 
 // Deps 是监测所需的依赖注入。
@@ -92,13 +97,17 @@ func (m *Monitor) probe(cfg *store.SelfHealConfig, ip string) (bool, error) {
 // CheckOne 检查单实例。force=true 跳过间隔与冷却（立即探测，可能触发重建）。
 func (m *Monitor) CheckOne(cfg *store.SelfHealConfig, force bool) map[string]any {
 	now := time.Now().UnixMilli()
-	// 重建任务进行中（IsBusy 覆盖删机+创建+就绪等待全程）：跳过，
-	// 避免对同一旧实例二次触发重建造成双份计费；不靠时间冷却兜底。
-	if m.deps.IsBusy != nil && m.deps.IsBusy(cfg.InstanceID) {
-		return nil
-	}
 	if !force {
 		if cfg.IntervalSec > 0 && now-cfg.LastCheckAt < int64(cfg.IntervalSec)*1000 {
+			return nil
+		}
+		// 重建任务进行中（IsBusy 覆盖删机+创建+就绪等待全程）：跳过，
+		// 避免对同一旧实例二次触发重建造成双份计费。
+		if m.deps.IsBusy != nil && m.deps.IsBusy(cfg.InstanceID) {
+			return nil
+		}
+		// 实例启动成功后冷却 2 分钟：等服务完全起来再探测，避免开机未完成误判被墙
+		if now-cfg.LastActionAt < rebuildCooldown.Milliseconds() {
 			return nil
 		}
 	}
@@ -426,6 +435,10 @@ func (m *Monitor) replaceTick() {
 		}
 		reason := m.unavailableReason(k, now)
 		if reason == "" {
+			// 账号已恢复：清掉挂起标记（配置替代 Token 时会再次置位）
+			if k.PendingReplace {
+				m.deps.Store.SetKeyPendingReplace(k.ID, false)
+			}
 			continue // 账号健康
 		}
 		if !m.hasReplacement(k.ID) {

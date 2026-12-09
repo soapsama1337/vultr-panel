@@ -609,6 +609,10 @@ func (m *Manager) finishRebuild(t *Task, module provider.Module, res provider.Cr
 	if d.SyncDDNS != nil {
 		d.SyncDDNS(module.ID(), res.Instance.ID)
 	}
+	// 实例已确认 running：重启 2 分钟探测冷却，等服务完全起来再判定被墙
+	if ik := store.InstanceKey(module.ID(), res.Instance.ID); ik != "" {
+		d.Store.PatchSelfHeal(ik, map[string]any{"lastActionAt": float64(time.Now().UnixMilli())}, true)
+	}
 	t.setFinal("done", "", res.Instance.ID, res.Instance.MainIP, convert.SSHCommand(res.Instance, d.SSHPort))
 }
 
