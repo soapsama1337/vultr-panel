@@ -3,6 +3,7 @@ package aws
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -374,9 +375,23 @@ func ec2SGHasAllowAllRule(sg ec2SecurityGroupXML) bool {
 	return false
 }
 
+// ec2AWSErrorCode 从错误中提取 AWS 错误码（AWSError 指针/值两种形态），未识别时返回空串。
+func ec2AWSErrorCode(err error) string {
+	var ae *AWSError
+	if errors.As(err, &ae) && ae != nil {
+		return ae.Code
+	}
+	var av AWSError
+	if errors.As(err, &av) {
+		return av.Code
+	}
+	return ""
+}
+
 // EnsureAllowAllSecurityGroup 在默认 VPC 中确保存在名为 vultr-panel-allow-all 且放行全部流量的安全组，
 // 返回其组 ID。本函数尽力而为：任一步失败返回错误，调用方应吞错继续（如绑定默认安全组）。
-// 幂等：组已存在且规则已放行时不重复创建、不重复授权。
+// 幂等：组已存在且规则已放行时不重复创建、不重复授权；并发下 Create/Authorize 的 Duplicate
+// 错误经重查已有组收敛为成功返回，不直接报错。
 func (c *Client) EnsureAllowAllSecurityGroup(ctx context.Context, region string) (string, error) {
 	region = c.ec2EffectiveRegion(region)
 	const groupName = "vultr-panel-allow-all"
@@ -439,19 +454,32 @@ func (c *Client) EnsureAllowAllSecurityGroup(ctx context.Context, region string)
 		return err
 	}
 
+	// ensureRule 在组已存在时补齐放行规则并返回组 ID；并发中另一协程刚完成授权时
+	// Authorize 返回 InvalidPermission.Duplicate，此时重查确认规则齐全后收敛返回。
+	ensureRule := func(sg ec2SecurityGroupXML) (string, error) {
+		if ec2SGHasAllowAllRule(sg) {
+			return sg.GroupID, nil
+		}
+		if err := authorize(sg.GroupID); err != nil {
+			if ec2AWSErrorCode(err) == "InvalidPermission.Duplicate" {
+				if groups2, err2 := describeSGs(); err2 == nil {
+					if sg2, ok := findSG(groups2); ok && ec2SGHasAllowAllRule(sg2) {
+						return sg2.GroupID, nil
+					}
+				}
+			}
+			return "", err
+		}
+		return sg.GroupID, nil
+	}
+
 	// 2) 已存在则只补缺失的放行规则，直接返回组 ID。
 	groups, err := describeSGs()
 	if err != nil {
 		return "", err
 	}
 	if sg, ok := findSG(groups); ok {
-		if ec2SGHasAllowAllRule(sg) {
-			return sg.GroupID, nil
-		}
-		if err := authorize(sg.GroupID); err != nil {
-			return "", err
-		}
-		return sg.GroupID, nil
+		return ensureRule(sg)
 	}
 
 	// 3) 不存在则创建并授权。
@@ -460,6 +488,14 @@ func (c *Client) EnsureAllowAllSecurityGroup(ctx context.Context, region string)
 		"Description": "Allow all traffic (managed by vultr-panel)",
 		"VpcId":       vpcID,
 	})
+	// 并发下另一协程已创建同名组时 Create 返回 InvalidGroup.Duplicate：改走已有组补规则并返回。
+	if err != nil && ec2AWSErrorCode(err) == "InvalidGroup.Duplicate" {
+		if groups2, err2 := describeSGs(); err2 == nil {
+			if sg, ok := findSG(groups2); ok {
+				return ensureRule(sg)
+			}
+		}
+	}
 	if err != nil {
 		return "", err
 	}
@@ -479,10 +515,8 @@ func (c *Client) EnsureAllowAllSecurityGroup(ctx context.Context, region string)
 	if sgID == "" {
 		return "", fmt.Errorf("aws ec2: 创建安全组后未取得 groupId")
 	}
-	if err := authorize(sgID); err != nil {
-		return "", err
-	}
-	return sgID, nil
+	// 新建组尚无规则，直接走 ensureRule 补齐授权（亦可收敛并发重复授权）。
+	return ensureRule(ec2SecurityGroupXML{GroupID: sgID})
 }
 
 // ec2SSMAMIPaths 是逻辑镜像名到 SSM 公共参数路径的映射。
