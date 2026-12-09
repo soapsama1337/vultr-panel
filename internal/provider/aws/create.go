@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"strings"
+	"time"
 
 	"vultr-panel/internal/provider"
 )
@@ -199,6 +200,23 @@ func sanitizeLSName(name string) string {
 	return b.String()
 }
 
+// waitLSDeleted 有界轮询等待 Lightsail 实例删除完成：DeleteInstance 为异步操作，
+// 完成前实例名仍被占用，以相同名称立即创建会冲突。每 2 秒以 LSGet 确认一次、
+// 最多等约 60 秒；LSGet 报错（实例不可见）或上下文结束即返回，超时亦返回由创建尽力处理。
+func waitLSDeleted(ctx context.Context, c *Client, region, name string) {
+	deadline := time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := c.LSGet(ctx, region, name); err != nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
 // Rebuild 删除旧实例并以相同配置创建新实例。
 func (m *Module) Rebuild(ctx context.Context, token string, old provider.Instance, script, password string, overrides map[string]any, progress provider.Progress) (provider.CreateResult, error) {
 	req := rebuildReq(old, script, password, overrides)
@@ -229,6 +247,14 @@ func (m *Module) Rebuild(ctx context.Context, token string, old provider.Instanc
 	}
 	if progress != nil {
 		progress("删除旧实例", "ok", "旧实例磁盘数据已销毁")
+	}
+	// Lightsail 删除异步：以相同实例名创建前先等旧实例不可见，避免同名冲突。
+	if kind, raw := splitKind(old.ID); kind == "lightsail" {
+		pollRegion := old.Region
+		if pollRegion == "" {
+			pollRegion = region
+		}
+		waitLSDeleted(ctx, c, pollRegion, raw)
 	}
 	if progress != nil {
 		progress("以相同配置创建新实例", "running", "")
