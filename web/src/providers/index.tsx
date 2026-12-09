@@ -68,6 +68,17 @@ export const PROVIDERS: ProviderModule[] = [
     scriptHint: 'cloud-init user_data，创建时注入',
     osLabel: '系统镜像',
   },
+  {
+    id: 'aws',
+    name: 'AWS (EC2 / Lightsail)',
+    short: 'AWS',
+    color: '#ff9900',
+    apiKeyHint: 'AWS 凭证为 JSON（ak/sk 必填，region/svc/promo 可选）；建议权限：ec2:* 或 lightsail:*、sts:GetCallerIdentity、billing:GetCredits、billing:RedeemCredits、ssm:GetParameter；svc 决定默认服务 ec2/lightsail，promo 为赠金兑换码、系统会自动领取',
+    apiKeyPlaceholder: '{"ak":"AKIA...","sk":"...","region":"us-east-1","svc":"ec2","promo":"..."}',
+    passwordHint: '通过 cloud-init 注入 Linux 密码（创建时生效）',
+    scriptHint: 'cloud-init user_data，创建时注入',
+    osLabel: '系统镜像',
+  },
 ]
 
 export function providerOf(id?: string): ProviderModule {
