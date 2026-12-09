@@ -296,15 +296,15 @@ func (c *Client) RunInstance(ctx context.Context, region string, o EC2RunOptions
 		}
 	}
 	if len(tags) > 0 {
-		params["TagSpecifications.1.ResourceType"] = "instance"
+		params["TagSpecification.1.ResourceType"] = "instance"
 		keys := make([]string, 0, len(tags))
 		for k := range tags {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
 		for i, k := range keys {
-			params[fmt.Sprintf("TagSpecifications.1.Tags.%d.Key", i+1)] = k
-			params[fmt.Sprintf("TagSpecifications.1.Tags.%d.Value", i+1)] = tags[k]
+			params[fmt.Sprintf("TagSpecification.1.Tag.%d.Key", i+1)] = k
+			params[fmt.Sprintf("TagSpecification.1.Tag.%d.Value", i+1)] = tags[k]
 		}
 	}
 	body, err := c.EC2Query(ctx, c.ec2EffectiveRegion(region), "RunInstances", params)
