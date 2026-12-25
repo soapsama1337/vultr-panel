@@ -528,8 +528,9 @@ func (m *Monitor) ReplaceNow(keyID string) map[string]any {
 }
 
 // replaceAccountFromKey 把原账号所有实例迁到替代 Token 账号，然后作废原 Token。
-// 流程：逐个创建（沿用原配置 region/plan/os/label/脚本）→ 等运行 → 迁移脚本/自愈/DDNS →
-// 删旧实例 → 原 Key 作废（加密清空，绝不再用）。
+// 流程：逐个创建（沿用原配置 region/plan/os/label/脚本）→ 删旧实例 → 等新实例运行 →
+// 迁移脚本/自愈/DDNS → 原 Key 作废（加密清空，绝不再用）。
+// 删旧实例放在等新实例运行之前，缩短新旧实例并存的双份计费窗口。
 func (m *Monitor) replaceAccountFromKey(keyID, reason string) {
 	label := m.keyLabelOf(keyID)
 	m.deps.Store.AddEvent("replace", "warn",
@@ -588,12 +589,18 @@ func (m *Monitor) replaceAccountFromKey(keyID, reason string) {
 		if res.Password != "" {
 			m.deps.Store.SetPassword(newIK, res.Password)
 		}
+		// 新实例已创建，先删旧实例再等新实例运行，缩短双份计费窗口。
+		// 删旧实例用原账号 Token（账号已死时可能失败，不阻断迁移结果）。
+		if err := module.Delete(context.Background(), token, inst.ID); err != nil {
+			m.deps.Store.AddEvent("replace", "warn",
+				fmt.Sprintf("旧实例 %s 删除失败（%s），请在面板手动删除，避免双份计费", inst.ID, err.Error()))
+		}
 		// 等新实例运行（自适应轮询，总时限 10 分钟）
 		ready, err := m.waitRunning(module, replToken, newInst.ID)
 		if err != nil {
 			failed++
 			m.deps.Store.AddEvent("replace", "error",
-				fmt.Sprintf("实例 %s 迁移后等待运行失败：%v", inst.ID, err))
+				fmt.Sprintf("实例 %s 迁移后等待运行失败：%v（旧实例已删除，新实例 %s 请到替代账号手动检查）", inst.ID, err, newInst.ID))
 			continue
 		}
 		newID := ready.ID
@@ -605,11 +612,6 @@ func (m *Monitor) replaceAccountFromKey(keyID, reason string) {
 		if pw := m.deps.Store.GetPassword(ik); pw != "" {
 			m.deps.Store.SetPassword(newIK, pw) // 迁移沿用原密码
 			m.deps.Store.SetPassword(ik, "")
-		}
-		// 删旧实例（账号已死时可能失败，不阻断迁移结果）
-		if err := module.Delete(context.Background(), token, inst.ID); err != nil {
-			m.deps.Store.AddEvent("replace", "warn",
-				fmt.Sprintf("旧实例 %s 删除失败（%s），请在面板手动删除，避免双份计费", inst.ID, err.Error()))
 		}
 		migrated++
 		m.deps.Store.AddEvent("replace", "info",
