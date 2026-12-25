@@ -45,7 +45,7 @@ function KeyRow({ k }: { k: Key }) {
     title: '立即迁移',
     danger: true,
     confirmText: '迁移',
-    message: '确认原账号已不可用？将立即把其实例全部迁移到替代 Token 账号，完成后原 Token 自动作废。',
+    message: '确认原账号已不可用？将立即把其实例全部迁移到替代 Token 账号，替代 Token 账号上已有的实例会先全部删除，完成后原 Token 自动作废。',
     onConfirm: async () => {
       try {
         const r = await api<{ reason?: string }>('POST', `/api/account/tokens/${encodeURIComponent(k.id)}/replace`)

@@ -528,8 +528,8 @@ func (m *Monitor) ReplaceNow(keyID string) map[string]any {
 }
 
 // replaceAccountFromKey 把原账号所有实例迁到替代 Token 账号，然后作废原 Token。
-// 流程：逐个创建（沿用原配置 region/plan/os/label/脚本）→ 删旧实例 → 等新实例运行 →
-// 迁移脚本/自愈/DDNS → 原 Key 作废（加密清空，绝不再用）。
+// 流程：清空替代 Token 账号已有实例 → 逐个创建（沿用原配置 region/plan/os/label/脚本）→
+// 删旧实例 → 等新实例运行 → 迁移脚本/自愈/DDNS → 原 Key 作废（加密清空，绝不再用）。
 // 删旧实例放在等新实例运行之前，缩短新旧实例并存的双份计费窗口。
 func (m *Monitor) replaceAccountFromKey(keyID, reason string) {
 	label := m.keyLabelOf(keyID)
@@ -555,6 +555,60 @@ func (m *Monitor) replaceAccountFromKey(keyID, reason string) {
 		list = cacheToInstances(c)
 		m.deps.Store.AddEvent("replace", "info",
 			fmt.Sprintf("账号「%s」实时拉取失败（%s），改用缓存快照（%d 台）", label, err.Error(), len(list)))
+	}
+
+	// 迁移前先清空替代 Token 账号上已有的全部实例，避免新旧实例混杂、重复计费。
+	// 原实例列表已在上方取好：替代 Token 与原账号属于同一账号（同账号新 Key）时，
+	// 清空的就是这些原实例，后续仍按已保存的配置重建迁移。
+	oldIDs := make(map[string]bool, len(list))
+	for _, inst := range list {
+		oldIDs[inst.ID] = true
+	}
+	replInsts, err := module.ListInstances(context.Background(), replToken)
+	if err != nil {
+		m.deps.Store.AddEvent("replace", "error",
+			fmt.Sprintf("替代 Token 账号实例列表读取失败，迁移中止：%s", err.Error()))
+		return
+	}
+	preDeleted := make(map[string]bool, len(replInsts))
+	if len(replInsts) > 0 {
+		m.deps.Store.AddEvent("replace", "warn",
+			fmt.Sprintf("替代 Token 账号上已有 %d 台实例，迁移前先全部删除", len(replInsts)))
+		deleteFailed := 0
+		for _, ri := range replInsts {
+			if err := module.Delete(context.Background(), replToken, ri.ID); err != nil {
+				deleteFailed++
+				m.deps.Store.AddEvent("replace", "error",
+					fmt.Sprintf("替代 Token 账号旧实例 %s 删除失败：%s", ri.ID, err.Error()))
+				continue
+			}
+			preDeleted[ri.ID] = true
+			m.deps.Store.AddEvent("replace", "info",
+				fmt.Sprintf("替代 Token 账号旧实例 %s 已删除", ri.ID))
+			// 非本次迁移源实例（不同账号）的本地配置一并清掉，避免孤儿配置
+			if !oldIDs[ri.ID] {
+				ik := store.InstanceKey(module.ID(), ri.ID)
+				m.deps.Store.SetScript(ik, "")
+				m.deps.Store.SetPassword(ik, "")
+				m.deps.Store.DeleteDDNS(ik)
+				m.deps.Store.DeleteSelfHeal(ik)
+			}
+		}
+		if deleteFailed > 0 {
+			m.deps.Store.AddEvent("replace", "error",
+				fmt.Sprintf("替代 Token 账号有 %d 台旧实例删除失败，迁移中止", deleteFailed))
+			return
+		}
+	}
+	// 替代 Token 若是面板里已绑定的另一个账号，把它的实例缓存同步为空，
+	// 避免实例守护把这些刚删掉的实例当成外部删除自动重建。
+	for _, k := range m.deps.Store.ListKeys("") {
+		if k.ID == keyID || k.Invalidated {
+			continue
+		}
+		if t, terr := m.deps.Store.KeyToken(k.ID); terr == nil && t == replToken {
+			m.deps.Store.SetCache(k.ID, []store.Instance{})
+		}
 	}
 
 	migrated, failed := 0, 0
@@ -591,9 +645,12 @@ func (m *Monitor) replaceAccountFromKey(keyID, reason string) {
 		}
 		// 新实例已创建，先删旧实例再等新实例运行，缩短双份计费窗口。
 		// 删旧实例用原账号 Token（账号已死时可能失败，不阻断迁移结果）。
-		if err := module.Delete(context.Background(), token, inst.ID); err != nil {
-			m.deps.Store.AddEvent("replace", "warn",
-				fmt.Sprintf("旧实例 %s 删除失败（%s），请在面板手动删除，避免双份计费", inst.ID, err.Error()))
+		// 同账号新 Key 场景下旧实例已在迁移前清空阶段删除，跳过避免重复删除报错。
+		if !preDeleted[inst.ID] {
+			if err := module.Delete(context.Background(), token, inst.ID); err != nil {
+				m.deps.Store.AddEvent("replace", "warn",
+					fmt.Sprintf("旧实例 %s 删除失败（%s），请在面板手动删除，避免双份计费", inst.ID, err.Error()))
+			}
 		}
 		// 等新实例运行（自适应轮询，总时限 10 分钟）
 		ready, err := m.waitRunning(module, replToken, newInst.ID)

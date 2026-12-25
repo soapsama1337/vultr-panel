@@ -1,6 +1,9 @@
 package tests
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -127,6 +130,16 @@ func TestE2EMonitor(t *testing.T) {
 		t.Error("未手登记的账号 C 未能从 billing history 推算出赠金总额（应为 $300）")
 	}
 
+	// ---- 在替代 Token 账号上预置一台旧实例：迁移前应被删除 ----
+	staleResp := mockVultrJSON(t, "POST", h.mockBase, "MOCK-REPL-TOKEN", "/instances", map[string]any{
+		"region": "nrt", "plan": "vc2-1c-2gb", "os_id": 1743, "label": "stale-repl-instance",
+	})
+	staleInst, _ := staleResp["instance"].(map[string]any)
+	staleID, _ := staleInst["id"].(string)
+	if staleID == "" {
+		t.Fatal("预置替代 Token 账号旧实例失败：无实例 ID")
+	}
+
 	// ---- 两个账号都配替代 Token：A 赠金有效不迁移，B 赠金过期自动迁移 ----
 	h.call("PUT", "/api/account/tokens/"+A["id"].(string)+"/replacement", map[string]any{
 		"replacementToken": "MOCK-A-REPL",
@@ -184,6 +197,18 @@ func TestE2EMonitor(t *testing.T) {
 		t.Fatal("账号替换迁移完成但未记录「Token 已作废」事件")
 	}
 
+	// ---- 替代 Token 账号原有实例应已在迁移前被删除 ----
+	replList := mockVultrJSON(t, "GET", h.mockBase, "MOCK-REPL-TOKEN", "/instances", nil)
+	if items, ok := replList["instances"].([]any); ok {
+		for _, it := range items {
+			if m, ok := it.(map[string]any); ok && m["id"] == staleID {
+				t.Errorf("替代 Token 账号原有实例 %s 未在迁移前删除", staleID)
+			}
+		}
+	} else {
+		t.Errorf("读取替代 Token 账号实例列表失败: %v", replList)
+	}
+
 	// ---- 赠金过期账号 B 已作废、实例已迁走 ----
 	tokens := h.callArray("GET", "/api/account/tokens", nil)
 	for _, item := range tokens {
@@ -238,6 +263,44 @@ func TestE2EMonitor(t *testing.T) {
 	if !hasReplace || !hasSelfHeal {
 		t.Errorf("事件日志已记录替换与自愈失败: replace=%v self-heal=%v", hasReplace, hasSelfHeal)
 	}
+}
+
+// mockVultrJSON 直接调用 mock Vultr API（用于预置/核对替代 Token 账号上的实例）。
+func mockVultrJSON(t *testing.T, method, base, token, path string, body any) map[string]any {
+	t.Helper()
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, base+path, rd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		t.Fatalf("mock %s %s 返回 %d: %s", method, path, resp.StatusCode, string(raw))
+	}
+	if len(raw) == 0 {
+		return map[string]any{}
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("解析 mock 响应失败: %v (%s)", err, string(raw))
+	}
+	return out
 }
 
 func TestE2EInstanceGuard(t *testing.T) {
