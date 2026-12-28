@@ -1611,12 +1611,24 @@ func (s *Server) handleSetReplacement(w http.ResponseWriter, r *http.Request) {
 		failErr(w, err)
 		return
 	}
-	token := str(body["replacementToken"])
+	token := strings.TrimSpace(str(body["replacementToken"]))
+	// 保存前先校验替代 Token 可用（401/403/网络失败直接拒绝，避免迁移到一半才失败）
+	if token != "" {
+		module, _, merr := s.moduleFor(keyID)
+		if merr != nil {
+			failErr(w, merr)
+			return
+		}
+		if _, err := module.ListInstances(context.Background(), token); err != nil {
+			fail(w, 400, "替代 Token 校验失败："+err.Error())
+			return
+		}
+	}
 	if err := s.store.SetKeyReplacement(keyID, token); err != nil {
 		failErr(w, err)
 		return
 	}
-	// 账号已不可用（赠金耗尽/过期/API 失效）时：立即触发迁移，不等下一个监测周期
+	// 账号已不可用（赠金耗尽/过期/欠费/API 失效）时：立即触发迁移，不等下一个监测周期
 	if token != "" && s.monitor.UnavailableReason(keyID) != "" {
 		s.monitor.ReplaceNow(keyID)
 	}

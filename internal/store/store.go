@@ -1872,6 +1872,7 @@ func (s *Store) PatchKeyAlert(keyID, field string, at int64) {
 
 // SetKeyReplacement 为账号配置替代 Token（加密落盘）。token 留空 = 清除。
 func (s *Store) SetKeyReplacement(keyID, token string) error {
+	token = strings.TrimSpace(token)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.state.Keys {

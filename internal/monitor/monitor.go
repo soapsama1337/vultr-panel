@@ -63,6 +63,9 @@ type Monitor struct {
 	ticking   bool
 	replaceMu sync.Mutex
 	replacing map[string]bool
+	// replaceRetryAt 记录迁移失败后的自动重试时间（key=账号 ID，ms）：
+	// 失败后节流 10 分钟，避免每个监测周期重复删除/创建刷事件；手动「立即迁移」不受限。
+	replaceRetryAt map[string]int64
 	// recreating 记录正在自动重建的实例（key=实例 ID，value=开始时间），
 	// 防止同一实例并发重复重建；TTL 后允许重试。
 	recreating map[string]int64
@@ -72,7 +75,28 @@ type Monitor struct {
 }
 
 func New(d Deps) *Monitor {
-	return &Monitor{deps: d, replacing: map[string]bool{}, recreating: map[string]int64{}, lastClaimTotal: map[string]float64{}}
+	return &Monitor{
+		deps: d, replacing: map[string]bool{}, replaceRetryAt: map[string]int64{},
+		recreating: map[string]int64{}, lastClaimTotal: map[string]float64{},
+	}
+}
+
+// replaceRetryBlocked 报告该账号是否处于迁移失败后的自动重试冷却期。
+func (m *Monitor) replaceRetryBlocked(keyID string, now int64) bool {
+	m.replaceMu.Lock()
+	defer m.replaceMu.Unlock()
+	return m.replaceRetryAt[keyID] > now
+}
+
+// setReplaceRetry 设置/清除迁移失败后的自动重试时间（ms，0 = 清除）。
+func (m *Monitor) setReplaceRetry(keyID string, at int64) {
+	m.replaceMu.Lock()
+	defer m.replaceMu.Unlock()
+	if at <= 0 {
+		delete(m.replaceRetryAt, keyID)
+		return
+	}
+	m.replaceRetryAt[keyID] = at
 }
 
 // keyLabelOf 账号显示名。
@@ -428,12 +452,15 @@ func unusable(s map[string]any, threshold float64) string {
 // ---------- 账号替换（替代 Token）----------
 
 // replaceTick 遍历所有配了替代 Token 且未作废的账号，
-// 不可用 = 赠金消耗完 / 赠金过期 / API 探测失败（401/网络），
+// 不可用 = 赠金消耗完 / 赠金过期 / 可用额度为负（欠费）/ API 探测失败（401/网络），
 // 立即异步把其实例全部迁到替代 Token。
 func (m *Monitor) replaceTick() {
 	now := time.Now().UnixMilli()
 	for _, k := range m.deps.Store.ListKeys("") {
 		if k.Invalidated {
+			continue
+		}
+		if m.replaceRetryBlocked(k.ID, now) {
 			continue
 		}
 		reason := m.unavailableReason(k, now)
@@ -460,7 +487,7 @@ func (m *Monitor) replaceTick() {
 }
 
 // unavailableReason 返回账号不可用原因（空串 = 健康）：
-// 赠金消耗完 / 赠金过期 / API 探测失败（401/网络）。
+// 赠金消耗完 / 赠金过期 / 可用额度为负（欠费）/ API 探测失败（401/网络）。
 func (m *Monitor) unavailableReason(k store.Key, now int64) string {
 	if k.PromoTotal > 0 && k.PromoSpent >= k.PromoTotal {
 		return "赠金已耗尽"
@@ -472,8 +499,13 @@ func (m *Monitor) unavailableReason(k store.Key, now int64) string {
 	if err != nil {
 		return "API 探测失败"
 	}
-	if _, err := module.Account(context.Background(), token); err != nil {
+	acc, err := module.Account(context.Background(), token)
+	if err != nil {
 		return "API 探测失败"
+	}
+	// 可用额度为负 = 欠费，和账号页「欠费：无法新开实例」判定保持一致
+	if acc.AvailableKnown && acc.Available < 0 {
+		return fmt.Sprintf("欠费：可用额度 $%.2f，无法新开实例", acc.Available)
 	}
 	return ""
 }
@@ -612,10 +644,21 @@ func (m *Monitor) replaceAccountFromKey(keyID, reason string) {
 	}
 
 	migrated, failed := 0, 0
+	var remainingOld []provider.Instance
 	for _, inst := range list {
 		ik := store.InstanceKey(module.ID(), inst.ID)
+		// 创建请求的 OS 必须是厂商镜像 ID（Vultr 是数字 os_id、DO 是 image slug、Linode 是 image id）；
+		// inst.OS 是可读镜像名，直接传会让 Vultr 收到非整数 os_id 报 422。
+		// 优先 OSID → Image → OS（最后一项兼容旧缓存）。
+		image := inst.OSID
+		if image == "" {
+			image = inst.Image
+		}
+		if image == "" {
+			image = inst.OS
+		}
 		req := provider.CreateRequest{
-			Region: inst.Region, Plan: inst.Plan, OS: inst.OS,
+			Region: inst.Region, Plan: inst.Plan, OS: image,
 			Label: inst.Label, Hostname: inst.Hostname, Tags: inst.Tags,
 		}
 		if script := m.deps.Store.GetScript(ik); script != "" {
@@ -628,6 +671,9 @@ func (m *Monitor) replaceAccountFromKey(keyID, reason string) {
 		res, err := module.Create(context.Background(), replToken, req, nil)
 		if err != nil {
 			failed++
+			if !preDeleted[inst.ID] {
+				remainingOld = append(remainingOld, inst)
+			}
 			m.deps.Store.AddEvent("replace", "error",
 				fmt.Sprintf("实例 %s 迁移创建失败：%s", inst.ID, err.Error()))
 			continue
@@ -635,6 +681,9 @@ func (m *Monitor) replaceAccountFromKey(keyID, reason string) {
 		newInst := res.Instance
 		if newInst.ID == "" {
 			failed++
+			if !preDeleted[inst.ID] {
+				remainingOld = append(remainingOld, inst)
+			}
 			m.deps.Store.AddEvent("replace", "error",
 				fmt.Sprintf("实例 %s 迁移创建无实例 ID", inst.ID))
 			continue
@@ -675,6 +724,41 @@ func (m *Monitor) replaceAccountFromKey(keyID, reason string) {
 			fmt.Sprintf("实例 %s 已迁移到新实例 %s（替代账号）", inst.ID, newID))
 	}
 
+	if failed > 0 {
+		if migrated > 0 {
+			// 部分成功：替代 Token 提升为正式 Key 管理已迁新实例，原 Token 保留管理剩余旧实例。
+			if newKey, err := m.deps.Store.AdoptReplacementAsKey(keyID); err == nil && newKey != nil {
+				newID, _ := newKey["id"].(string)
+				if insts, err := module.ListInstances(context.Background(), replToken); err == nil {
+					m.deps.Store.SetCache(newID, toCacheInstances(module.ID(), newID, insts))
+				}
+			} else if err != nil {
+				m.deps.Store.AddEvent("replace", "warn", fmt.Sprintf("替代 Token 提升为账号失败：%s", err.Error()))
+			}
+			// 清除原账号的替代配置，避免下轮自动重试时把新账号已迁好的实例先清空。
+			_ = m.deps.Store.SetKeyReplacement(keyID, "")
+			// 原账号缓存只保留仍未迁走的旧实例，避免实例守护把已删旧实例当外部删除重建。
+			m.deps.Store.SetCache(keyID, toCacheInstances(module.ID(), keyID, remainingOld))
+			m.setReplaceRetry(keyID, 0)
+			m.deps.Store.AddEvent("replace", "error",
+				fmt.Sprintf("账号「%s」迁移部分失败（成功 %d / 失败 %d）：已迁实例由替代 Token 管理，原 Token 保留管理剩余实例；请处理剩余实例后重新配置替代 Token 重试", label, migrated, failed))
+		} else {
+			// 全部失败：不提升替代账号、不作废旧 Token；保留替代配置，10 分钟后自动重试。
+			if len(preDeleted) == 0 {
+				// 旧实例都还在原账号上：缓存与剩余旧实例对齐，保证面板仍可管理/重试。
+				m.deps.Store.SetCache(keyID, toCacheInstances(module.ID(), keyID, remainingOld))
+			} else if live, lerr := m.deps.ListInstancesLive(keyID); lerr == nil {
+				// 同账号新 Key 场景旧实例已在迁移前清空：缓存同步为空，避免守护误重建。
+				m.deps.Store.SetCache(keyID, toCacheInstances(module.ID(), keyID, live))
+			}
+			m.setReplaceRetry(keyID, time.Now().Add(10*time.Minute).UnixMilli())
+			m.deps.Store.AddEvent("replace", "error",
+				fmt.Sprintf("账号「%s」迁移失败：0 台成功 / %d 台失败；原 Token 保留（未作废），10 分钟后自动重试，也可手动点「立即迁移」", label, failed))
+		}
+		return
+	}
+	m.setReplaceRetry(keyID, 0)
+
 	// 替代 Token 提升为正式 Key（新实例由此账号管理，实例列表/健康检测覆盖到），并刷新其缓存
 	if newKey, err := m.deps.Store.AdoptReplacementAsKey(keyID); err == nil && newKey != nil {
 		newID, _ := newKey["id"].(string)
@@ -685,7 +769,7 @@ func (m *Monitor) replaceAccountFromKey(keyID, reason string) {
 		m.deps.Store.AddEvent("replace", "warn", fmt.Sprintf("替代 Token 提升为账号失败：%s", err.Error()))
 	}
 
-	// 原 Token 作废：无论迁移成败，加密清空并标记，绝不再用
+	// 仅当全部实例迁移成功时作废原 Token（加密清空并标记，绝不再用）
 	m.deps.Store.InvalidateKey(keyID)
 	m.deps.Store.AddEvent("replace", "warn",
 		fmt.Sprintf("账号「%s」Token 已作废：迁移 %d 台成功 / %d 台失败", label, migrated, failed))

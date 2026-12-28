@@ -12,10 +12,15 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"time"
 )
 
 // BaseURL 是 API 根地址（默认 Cloudflare 官方端点；测试可注入 mock）。
 var BaseURL = "https://api.cloudflare.com/client/v4"
+
+// cfHTTPClient 带超时：DDNS 同步在监测 Tick 内同步执行，上游挂起不能拖死后续
+// 账号替换等步骤（http.DefaultClient 没有超时）。
+var cfHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
 // Client 是 Cloudflare API 客户端。
 type Client struct {
@@ -56,7 +61,7 @@ func (c *Client) do(method, path string, body any) (map[string]any, error) {
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := cfHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

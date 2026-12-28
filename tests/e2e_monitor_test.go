@@ -130,6 +130,86 @@ func TestE2EMonitor(t *testing.T) {
 		t.Error("未手登记的账号 C 未能从 billing history 推算出赠金总额（应为 $300）")
 	}
 
+	// ---- 欠费账号（可用额度为负）即使赠金字段为 0 也应触发自动迁移 ----
+	D := h.call("POST", "/api/account/tokens", map[string]any{
+		"label": "账号D", "apiKey": "POOR-D-TOKEN", // mask：available=-100，未取过赠金到期
+	})
+	// 无效替代 Token 应在保存前被校验拒绝
+	if code := h.doStatus("PUT", "/api/account/tokens/"+D["id"].(string)+"/replacement", map[string]any{
+		"replacementToken": "BAD-TOKEN",
+	}); code != 400 {
+		t.Errorf("无效替代 Token 应校验失败返回 400，实际 %d", code)
+	}
+	// 带首尾空白应 trim 后保存；账号已欠费 → 立即触发迁移
+	h.call("PUT", "/api/account/tokens/"+D["id"].(string)+"/replacement", map[string]any{
+		"replacementToken": "  MOCK-D-REPL  ",
+	})
+	doneD := false
+	deadline = nowPlus(30 * time.Second)
+	for time.Now().Before(deadline) {
+		events := h.callArray("GET", "/api/events?limit=200", nil)
+		for _, e := range events {
+			if ev, ok := e.(map[string]any); ok && str(ev["type"]) == "replace" &&
+				strings.Contains(str(ev["message"]), "账号D") && strings.Contains(str(ev["message"]), "已作废") {
+				doneD = true
+			}
+		}
+		if doneD {
+			break
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	if !doneD {
+		t.Fatal("欠费账号 D 未自动迁移到替代 Token（可用额度为负应触发）")
+	}
+
+	// ---- 迁移全部失败时不能作废旧 Token（否则旧实例失联仍继续计费）----
+	E := h.call("POST", "/api/account/tokens", map[string]any{
+		"label": "账号E", "apiKey": "POOR-E-TOKEN", // available=-100 欠费触发
+	})
+	// 在旧账号上预置一台实例（不经过面板，直接放 mock）
+	mockVultrJSON(t, "POST", h.mockBase, "POOR-E-TOKEN", "/instances", map[string]any{
+		"region": "nrt", "plan": "vc2-1c-2gb", "os_id": 1743, "label": "e-keep-instance",
+	})
+	h.call("PUT", "/api/account/tokens/"+E["id"].(string)+"/replacement", map[string]any{
+		"replacementToken": "NOCREATE-REPL", // 该 token 列表正常但创建 422
+	})
+	keepOld := false
+	failLogged := false
+	deadline = nowPlus(30 * time.Second)
+	for time.Now().Before(deadline) {
+		events := h.callArray("GET", "/api/events?limit=200", nil)
+		for _, e := range events {
+			if ev, ok := e.(map[string]any); ok && str(ev["type"]) == "replace" &&
+				strings.Contains(str(ev["message"]), "账号E") {
+				if strings.Contains(str(ev["message"]), "原 Token 保留") {
+					failLogged = true
+				}
+				if strings.Contains(str(ev["message"]), "已作废") {
+					t.Errorf("迁移失败时不应作废原 Token: %v", ev)
+				}
+			}
+		}
+		if failLogged {
+			keepOld = true
+			break
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	if !keepOld {
+		t.Fatal("替换 Token 创建失败时未保留原 Token（缺少「原 Token 保留」事件）")
+	}
+	for _, item := range h.callArray("GET", "/api/account/tokens", nil) {
+		if k, ok := item.(map[string]any); ok && k["id"] == E["id"] {
+			if k["invalidated"] == true {
+				t.Errorf("迁移失败后账号 E 不应被标记作废: %v", k)
+			}
+			if k["hasReplacement"] != true {
+				t.Errorf("迁移失败后账号 E 应保留替代 Token 配置以便重试: %v", k)
+			}
+		}
+	}
+
 	// ---- 在替代 Token 账号上预置一台旧实例：迁移前应被删除 ----
 	staleResp := mockVultrJSON(t, "POST", h.mockBase, "MOCK-REPL-TOKEN", "/instances", map[string]any{
 		"region": "nrt", "plan": "vc2-1c-2gb", "os_id": 1743, "label": "stale-repl-instance",
@@ -160,7 +240,7 @@ func TestE2EMonitor(t *testing.T) {
 	triggered := false
 	deadline = nowPlus(30 * time.Second)
 	for time.Now().Before(deadline) {
-		events := h.callArray("GET", "/api/events?limit=20", nil)
+		events := h.callArray("GET", "/api/events?limit=200", nil)
 		triggered = false
 		for _, e := range events {
 			if ev, ok := e.(map[string]any); ok && str(ev["type"]) == "replace" &&
@@ -181,10 +261,11 @@ func TestE2EMonitor(t *testing.T) {
 	done := false
 	deadline = nowPlus(60 * time.Second)
 	for time.Now().Before(deadline) {
-		events := h.callArray("GET", "/api/events?limit=20", nil)
+		events := h.callArray("GET", "/api/events?limit=200", nil)
 		done = false
 		for _, e := range events {
-			if ev, ok := e.(map[string]any); ok && str(ev["type"]) == "replace" && strings.Contains(str(ev["message"]), "已作废") {
+			if ev, ok := e.(map[string]any); ok && str(ev["type"]) == "replace" &&
+				strings.Contains(str(ev["message"]), "账号B") && strings.Contains(str(ev["message"]), "已作废") {
 				done = true
 			}
 		}
@@ -197,16 +278,29 @@ func TestE2EMonitor(t *testing.T) {
 		t.Fatal("账号替换迁移完成但未记录「Token 已作废」事件")
 	}
 
-	// ---- 替代 Token 账号原有实例应已在迁移前被删除 ----
+	// ---- 替代 Token 账号原有实例应已在迁移前被删除；新实例 os_id 应为原镜像 ID 数字 ----
 	replList := mockVultrJSON(t, "GET", h.mockBase, "MOCK-REPL-TOKEN", "/instances", nil)
+	migratedCount := 0
 	if items, ok := replList["instances"].([]any); ok {
 		for _, it := range items {
-			if m, ok := it.(map[string]any); ok && m["id"] == staleID {
+			m, ok := it.(map[string]any)
+			if !ok {
+				continue
+			}
+			if m["id"] == staleID {
 				t.Errorf("替代 Token 账号原有实例 %s 未在迁移前删除", staleID)
+				continue
+			}
+			migratedCount++
+			if osID, _ := m["os_id"].(float64); osID != 1743 {
+				t.Errorf("迁移实例 os_id 应为镜像 ID 1743，实际 %v", m["os_id"])
 			}
 		}
 	} else {
 		t.Errorf("读取替代 Token 账号实例列表失败: %v", replList)
+	}
+	if migratedCount == 0 {
+		t.Errorf("替代 Token 账号未找到迁移后的新实例")
 	}
 
 	// ---- 赠金过期账号 B 已作废、实例已迁走 ----
@@ -244,7 +338,7 @@ func TestE2EMonitor(t *testing.T) {
 	}
 
 	// ---- 事件日志已记录自愈与替换 ----
-	events := h.callArray("GET", "/api/events?limit=50", nil)
+	events := h.callArray("GET", "/api/events?limit=200", nil)
 	arr := events
 	if len(arr) < 3 {
 		t.Errorf("事件日志已记录自愈与替换失败：仅 %d 条", len(arr))

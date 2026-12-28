@@ -156,6 +156,10 @@ func (m *MockVultr) handle(w http.ResponseWriter, r *http.Request) {
 			}
 			writeJSON2(w, 200, paged(items, "instances"))
 		} else if r.Method == "POST" {
+			if strings.Contains(token, "NOCREATE") {
+				writeJSON2(w, 422, map[string]string{"error": "Unable to create instance"})
+				return
+			}
 			var b map[string]any
 			if len(bodyBytes) > 0 {
 				json.Unmarshal(bodyBytes, &b)
